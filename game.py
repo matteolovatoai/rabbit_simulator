@@ -9,7 +9,9 @@ from secrets import randbits
 
 import pygame
 
+import aiutante
 from azioni import celle_di, esegui
+from strumenti import STRUMENTI_AIUTANTE
 from world import (
     DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASONS, SPRING_START_DAY, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
@@ -73,9 +75,10 @@ TERRAIN_ASSETS = {
     Terrain.WATER: "acqua.png",
 }
 GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
+HELPER_LOG = Path(__file__).resolve().parent / "risultati" / "log_aiutante_gioco.jsonl"
 
 
-def prepara_interprete(scelta: str):
+def prepara_interprete(scelta: str, modello: str | None = None):
     """L'interprete dei comandi: (funzione comando -> (chiamate, testo), nome).
 
     L'LLM gira in un thread a parte, quindi la funzione non tocca il mondo.
@@ -86,7 +89,7 @@ def prepara_interprete(scelta: str):
         try:
             import sistema_llm
             sistema_llm.LOG = GAME_LOG   # i comandi del gioco non finiscono nel log della valutazione
-            sistema_llm.configura("groq")
+            sistema_llm.configura("groq", modello)
 
             def llm(comando: str):
                 chiamate = sistema_llm.interpreta(comando, partita=True)
@@ -101,6 +104,33 @@ def prepara_interprete(scelta: str):
         nome = "baseline (regole)"
     import baseline
     return (lambda comando: (baseline.interpreta(comando), "")), nome
+
+
+def prepara_aiutante(scelta: str, modello: str | None = None):
+    """L'aiutante dei conigli: (funzione, nome, usa_thread).
+
+    Con l'LLM la funzione riceve lo stato del mondo e la memoria già in testo
+    e gira in un thread; con le regole riceve il mondo e gira subito nel
+    thread del gioco.
+    Se l'LLM non è disponibile, il gioco usa l'aiutante a regole.
+    """
+    if scelta == "llm":
+        try:
+            aiutante.LOG = HELPER_LOG   # le partite non finiscono nel log della valutazione
+            aiutante.configura("groq", modello)
+
+            def llm(testo: str):
+                chiamate = aiutante.llm_da_testo(testo, con_racconto=True)
+                ultima = aiutante.llm_da_testo.ultima
+                return chiamate, ultima.get("errore") or ultima.get("racconto") or ultima.get("testo", "")
+
+            return llm, "LLM con memoria", True
+        except Exception as errore:
+            logging.warning("LLM non disponibile per l'aiutante, uso le regole: %s", errore)
+            return aiutante.regole, "regole: LLM non disponibile", False
+    if scelta == "nessuno":
+        return aiutante.nessuno, "nessuno", False
+    return aiutante.regole, "regole", False
 
 
 def a_capo(testo: str, font: pygame.font.Font, larghezza: int) -> list[str]:
@@ -174,7 +204,7 @@ def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
 
 class Game:
     def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
-                 interprete=None, nome_interprete: str = ""):
+                 interprete=None, nome_interprete: str = "", aiuto=None):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
@@ -186,6 +216,9 @@ class Game:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.command_focused = False
         self.in_attesa = None          # (mondo, comando, future) mentre l'interprete lavora
+        self.aiuto, self.nome_aiutante, self.aiuto_in_thread = aiuto or prepara_aiutante("regole")
+        self.executor_aiutante = ThreadPoolExecutor(max_workers=1)
+        self.aiuto_in_attesa = None    # (mondo, giorno, accaduto, future) mentre l'aiutante LLM lavora
         self.reset()
 
     def invia_comando(self):
@@ -225,6 +258,45 @@ class Game:
             self.paused = True
             self.elapsed_ms = 0
 
+    def turno_aiutante(self):
+        """Ogni 40 passi l'aiutante sceglie un'azione per i conigli."""
+        giorno = self.world.tick // TICKS_PER_DAY + 1
+        accaduto = self.memoria.accaduto(self.world)
+        if not self.aiuto_in_thread:
+            self.esegui_aiuto(giorno, accaduto, self.aiuto(self.world, self.memoria), "")
+        elif self.aiuto_in_attesa is None:   # se l'LLM è ancora al turno di prima, salta
+            testo = aiutante.testo_per_llm(self.world, self.memoria)
+            future = self.executor_aiutante.submit(self.aiuto, testo)
+            self.aiuto_in_attesa = (self.world, giorno, accaduto, future)
+            self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}), giorno {giorno}: ci pensa…"]
+
+    def applica_aiuto(self):
+        if self.aiuto_in_attesa is None or not self.aiuto_in_attesa[-1].done():
+            return
+        mondo, giorno, accaduto, future = self.aiuto_in_attesa
+        self.aiuto_in_attesa = None
+        if mondo is not self.world:
+            return
+        try:
+            chiamate, testo = future.result()
+        except Exception as errore:
+            chiamate, testo = [], f"Errore dell'aiutante: {errore}"
+        self.esegui_aiuto(giorno, accaduto, chiamate, testo)
+
+    def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
+        """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
+        il racconto (con l'LLM) e l'effetto."""
+        chiamata = chiamate[0] if chiamate else None
+        if chiamata is not None:
+            esito = esegui(self.world, chiamata, STRUMENTI_AIUTANTE)
+            effetto = esito["messaggio"] if esito["eseguita"] else f"rifiutato: {esito['messaggio']}"
+        else:
+            effetto = "nessuna azione"
+        self.memoria.registra(self.world, accaduto, chiamata, effetto, testo)
+        # prima il racconto (fino a 2 righe), poi l'effetto (1 riga)
+        racconto = f"Aiutante, giorno {giorno}: {testo}" if testo else f"Aiutante, giorno {giorno}:"
+        self.messaggi_aiutante = [racconto, f"→ {effetto}"]
+
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
         self.world = World(seed, survival=True)
@@ -246,6 +318,11 @@ class Game:
         self.set_command_focus(False)
         self.comando = ""
         self.messaggi: list[str] = []
+        self.memoria = aiutante.Memoria()
+        self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"]
+        # la mappa parte senza erba alta: senza un intervento subito i conigli
+        # muoiono di fame prima del primo turno (giorno 6), quindi l'aiutante agisce anche ora
+        self.turno_aiutante()
 
     def set_command_focus(self, focused: bool):
         if focused == self.command_focused:
@@ -290,6 +367,8 @@ class Game:
         self.world.step()
         if self.world.season != previous_season:
             self.season_banner_ms = SEASON_BANNER_MS
+        if aiutante.e_il_turno(self.world) and not self.world.finished:
+            self.turno_aiutante()
         if self.world.finished or self.world.challenge_won != previous_result:
             self.paused = True
             self.elapsed_ms = 0
@@ -379,6 +458,7 @@ class Game:
         self.season_banner_ms = max(0, self.season_banner_ms - elapsed_ms)
         self.season_preview_ms = max(0, self.season_preview_ms - elapsed_ms)
         self.applica_comando()   # anche in pausa: il comando cambia subito il mondo
+        self.applica_aiuto()
         if self.paused:
             return
         self.elapsed_ms += min(elapsed_ms, 2 * self.tick_ms)
@@ -693,7 +773,7 @@ class View:
             self.text(label, (x, 505 + 14 * i), TEXT, self.small)
             self.text(str(world.deaths[cause]), (x + 189, 505 + 14 * i), TEXT, self.small)
 
-        pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
+        pygame.draw.line(self.screen, "#40515c", (x, 569), (SIDEBAR.right - SIDEBAR_INSET, 569))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
         if world.finished:
             self.text("Partita finita", (x, 578), RED, self.title)
@@ -743,14 +823,20 @@ class View:
             self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
 
         righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
-        for i, riga in enumerate(righe[:5]):
+        for i, riga in enumerate(righe[:2]):
             colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
                 ACCENT if riga.startswith("Fatto") else TEXT)
             self.text(riga, (x, 806 + 18 * i), colore, self.small)
+        # aiutante: 2 righe per il primo messaggio (il racconto), 1 per il secondo (l'effetto)
+        righe = []
+        for messaggio, massimo in zip(game.messaggi_aiutante, (2, 1)):
+            righe += a_capo(messaggio, self.small, CONTROLS_WIDTH)[:massimo]
+        for i, riga in enumerate(righe):
+            self.text(riga, (x, 844 + 16 * i), SUBTLE, self.small)
         if not game.world.finished:
             available = game.world.last_restore_day != game.world.day
             label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
-            self.text(label, (x, 888), ACCENT if available else SUBTLE, self.small)
+            self.text(label, (x, 894), ACCENT if available else SUBTLE, self.small)
 
     def draw_speed(self, game: Game):
         self.text("Velocità", (CONTROLS_X, 171), TEXT, self.small)
@@ -835,6 +921,13 @@ def main():
         "--interprete", choices=("llm", "baseline"), default="baseline",
         help="baseline a regole (predefinita) o LLM (serve GROQ_API_KEY nel .env)",
     )
+    parser.add_argument(
+        "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
+    )
+    parser.add_argument(
+        "--aiutante", choices=("llm", "regole", "nessuno"), default="regole",
+        help="chi aiuta i conigli ogni 5 giorni: regole (predefinito), LLM con memoria o nessuno",
+    )
     options = parser.parse_args()
     tick_ms = options.tick_seconds * 1000
     if not math.isfinite(tick_ms) or tick_ms < 1:
@@ -842,7 +935,8 @@ def main():
     if options.log_events:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    interprete, nome_interprete = prepara_interprete(options.interprete)
+    interprete, nome_interprete = prepara_interprete(options.interprete, options.modello)
+    aiuto = prepara_aiutante(options.aiutante, options.modello)
     pygame.display.init()
     pygame.font.init()
     game = None
@@ -851,7 +945,7 @@ def main():
         pygame.display.set_caption("God Mode · Rabbit Simulator")
         pygame.key.stop_text_input()
         clock = pygame.time.Clock()
-        game = Game(options.seed, round(tick_ms), interprete, nome_interprete)
+        game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto)
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)
@@ -865,6 +959,7 @@ def main():
     finally:
         if game is not None:
             game.executor.shutdown(wait=False, cancel_futures=True)
+            game.executor_aiutante.shutdown(wait=False, cancel_futures=True)
         pygame.quit()
 
 

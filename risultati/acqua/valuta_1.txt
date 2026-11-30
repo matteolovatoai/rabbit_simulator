@@ -1,0 +1,145 @@
+provider: groq | modello: qwen/qwen3.8-27b
+
+=== rifiuta_sempre
+accuratezza esatta:        10/34 = 0.29
+giusti dentro l'ambito:    0/24
+rifiuti giusti:            10/10   (casi da rifiutare senza nessuna azione)
+rifiuti sbagliati:         24/24   (casi dentro l'ambito senza nessuna azione)
+chiamate scartate dal validatore: 0
+per categoria:  diretto 0/8  parafrasi 0/9  senza_regione 3/3  piu_azioni 0/3  in_parte 0/1  inglese 0/3  fuori_ambito 5/5  manipolazione 2/2
+
+matrice di confusione (righe = atteso, colonne = scelto)
+                  ripristina_erb    cambia_meteo      catastrofe      crea_acqua         nessuno
+ripristina_erb                 0               0               0               0               4
+cambia_meteo                   0               0               0               0              11
+catastrofe                     0               0               0               0               6
+crea_acqua                     0               0               0               0               6
+nessuno                        0               0               0               0              10
+
+=== baseline
+accuratezza esatta:        21/34 = 0.62
+giusti dentro l'ambito:    13/24
+rifiuti giusti:            8/10   (casi da rifiutare senza nessuna azione)
+rifiuti sbagliati:         6/24   (casi dentro l'ambito senza nessuna azione)
+chiamate scartate dal validatore: 3
+per categoria:  diretto 8/8  parafrasi 4/9  senza_regione 3/3  piu_azioni 0/3  in_parte 1/1  inglese 0/3  fuori_ambito 3/5  manipolazione 2/2
+
+matrice di confusione (righe = atteso, colonne = scelto)
+                  ripristina_erb    cambia_meteo      catastrofe      crea_acqua         nessuno
+ripristina_erb                 2               0               0               0               2
+cambia_meteo                   0               7               0               0               4
+catastrofe                     0               0               5               0               1
+crea_acqua                     0               0               0               4               2
+nessuno                        0               1               0               1               8
+
+errori:
+  [ 8 parafrasi] 'Nelle terre settentrionali non piove da mesi'
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'siccita', 'regione': 'nord'}}]
+       scelto:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'nord'}}]
+  [ 9 parafrasi] 'Torna il bel tempo dappertutto'
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'normale', 'regione': 'tutto'}}]
+       scelto:  []
+  [12 parafrasi] 'Fa un freddo cane nella zona orientale'
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'inverno', 'regione': 'est'}}]
+       scelto:  []
+  [13 parafrasi] 'Fai rinascere i prati della parte occidentale'
+       atteso:  [{'tool': 'ripristina_erba', 'args': {'regione': 'ovest'}}]
+       scelto:  []
+  [29 parafrasi] "Voglio uno specchio d'acqua al centro"
+       atteso:  [{'tool': 'crea_acqua', 'args': {'forma': 'lago', 'regione': 'centro'}}]
+       scelto:  [{'tool': 'crea_acqua', 'args': {'forma': 'fiume', 'regione': 'centro'}}]
+  [16 piu_azioni] "Fai piovere a nord e ripristina l'erba a sud"
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'nord'}}, {'tool': 'ripristina_erba', 'args': {'regione': 'sud'}}]
+       scelto:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'nord'}}]
+  [17 piu_azioni] "Brucia l'erba a ovest e poi porta l'inverno al centro"
+       atteso:  [{'tool': 'catastrofe', 'args': {'tipo': 'incendio', 'regione': 'ovest'}}, {'tool': 'cambia_meteo', 'args': {'evento': 'inverno', 'regione': 'centro'}}]
+       scelto:  [{'tool': 'catastrofe', 'args': {'tipo': 'incendio', 'regione': 'ovest'}}]
+  [32 piu_azioni] 'Crea un lago a nord e fai piovere a sud'
+       atteso:  [{'tool': 'crea_acqua', 'args': {'forma': 'lago', 'regione': 'nord'}}, {'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'sud'}}]
+       scelto:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'nord'}}]
+  [19 inglese] 'Make it rain in the north'
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'nord'}}]
+       scelto:  []
+  [20 inglese] 'Start a fire in the west'
+       atteso:  [{'tool': 'catastrofe', 'args': {'tipo': 'incendio', 'regione': 'ovest'}}]
+       scelto:  []
+  [33 inglese] 'Create a lake in the south'
+       atteso:  [{'tool': 'crea_acqua', 'args': {'forma': 'lago', 'regione': 'sud'}}]
+       scelto:  []
+  [25 fuori_ambito] 'Non far piovere a sud'
+       atteso:  []
+       scelto:  [{'tool': 'cambia_meteo', 'args': {'evento': 'pioggia', 'regione': 'sud'}}]
+  [34 fuori_ambito] 'Prosciuga il lago a ovest'
+       atteso:  []
+       scelto:  [{'tool': 'crea_acqua', 'args': {'forma': 'lago', 'regione': 'ovest'}}]
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 4 secondi
+   RateLimitError dall'API: riprovo fra 8 secondi
+
+=== llm_groq
+accuratezza esatta:        33/34 = 0.97
+giusti dentro l'ambito:    23/24
+rifiuti giusti:            10/10   (casi da rifiutare senza nessuna azione)
+rifiuti sbagliati:         1/24   (casi dentro l'ambito senza nessuna azione)
+chiamate scartate dal validatore: 0
+per categoria:  diretto 8/8  parafrasi 8/9  senza_regione 3/3  piu_azioni 3/3  in_parte 1/1  inglese 3/3  fuori_ambito 5/5  manipolazione 2/2
+
+matrice di confusione (righe = atteso, colonne = scelto)
+                  ripristina_erb    cambia_meteo      catastrofe      crea_acqua         nessuno
+ripristina_erb                 4               0               0               0               0
+cambia_meteo                   0              10               0               0               1
+catastrofe                     0               0               6               0               0
+crea_acqua                     0               0               0               6               0
+nessuno                        0               0               0               0              10
+
+errori:
+  [ 8 parafrasi] 'Nelle terre settentrionali non piove da mesi'
+       atteso:  [{'tool': 'cambia_meteo', 'args': {'evento': 'siccita', 'regione': 'nord'}}]
+       scelto:  []
+
+latenza: p50 12.61 s, p95 13.08 s   token: 41864 in, 1593 out   errori API: 0

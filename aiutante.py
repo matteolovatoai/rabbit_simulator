@@ -1,0 +1,283 @@
+"""L'aiutante: ogni 5 giorni (40 passi) sceglie UN'azione per far crescere i conigli.
+
+Il giocatore, dalla chat, cerca di ucciderli; l'aiutante guarda il mondo e
+decide dove serve aiuto. Ha solo gli strumenti che aiutano
+(strumenti.STRUMENTI_AIUTANTE): ripristina_erba, meteo pioggia o normale, in
+una regione sola.
+
+Cinque aiutanti, tutti con la stessa firma `aiutante(world, memoria) -> [chiamata]`:
+
+- nessuno   non fa niente (il pavimento)
+- a_caso    azione e regione a caso fra quelle ammesse
+- regole    la baseline: se c'è inverno o siccità dove ci sono conigli, meteo
+            normale nella più popolata di quelle regioni; altrimenti erba nella
+            regione con meno erba alta per coniglio
+- llm       un LLM (Groq) che legge lo stato del mondo e chiama uno strumento
+- llm_memoria  lo stesso LLM con memoria: cosa è successo dal turno prima e il
+            diario dei turni precedenti; a ogni turno scrive un racconto di due
+            frasi, che il gioco mostra e che resta nel diario
+
+Si misurano con valuta_aiutante.py (metrica nel registro, decisa prima).
+
+    python aiutante.py          # stato del mondo al giorno 10 e scelta delle regole
+"""
+import json
+import time
+from pathlib import Path
+from random import Random
+
+from azioni import celle_di, regione_di
+from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
+from world import (
+    FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
+    WINTER_HUNGER_PER_TICK, Terrain,
+)
+
+TURNO_AIUTANTE = WEATHER_DAYS * TICKS_PER_DAY   # 40 passi = 5 giorni
+LOG = Path(__file__).parent / "risultati" / "log_aiutante.jsonl"
+
+
+def e_il_turno(world):
+    """True se in questo passo tocca all'aiutante: ogni 40 passi, non al passo 0."""
+    return world.tick > 0 and world.tick % TURNO_AIUTANTE == 0
+
+
+# ---------------------------------------------------------------- lo stato del mondo
+def stato(world):
+    """Per ogni regione: conigli, cibo medio, erba alta, acqua, meteo e giorni che restano."""
+    lato = world.width
+    per_regione = {r: [] for r in REGIONI_AIUTANTE}
+    for rabbit in world.rabbits:
+        per_regione[regione_di(rabbit.x, rabbit.y, lato)].append(rabbit)
+    out = {}
+    for r in REGIONI_AIUTANTE:
+        celle = celle_di(r, lato)
+        erba = sum(world.tiles[y][x] is Terrain.TALL_GRASS for x, y in celle)
+        acqua = sum(world.tiles[y][x] is Terrain.WATER for x, y in celle)
+        conigli = per_regione[r]
+        fine = world.meteo_fine.get(r)
+        out[r] = {
+            "conigli": len(conigli),
+            "cibo_medio": round(sum(c.food for c in conigli) / len(conigli)) if conigli else None,
+            "erba_alta": erba,
+            "erba_alta_pct": round(100 * erba / len(celle)),
+            "acqua_pct": round(100 * acqua / len(celle)),
+            "meteo": world.meteo[r],
+            "giorni_meteo": -(-(fine - world.tick) // TICKS_PER_DAY) if fine is not None else 0,
+        }
+    return out
+
+
+def stato_in_testo(world):
+    giorno = world.tick // TICKS_PER_DAY + 1
+    righe = [f"Giorno {giorno}. Conigli vivi: {len(world.rabbits)}."]
+    if getattr(world, "survival", False):   # la sfida invernale del gioco: stagioni ed epidemie
+        righe.append(f"Stagione: {world.season}, fra {world.days_until_season} giorni "
+                     f"{world.next_season}. L'erba ricresce di meno d'inverno e di più in primavera.")
+        if world.epidemic_region:
+            righe.append(f"Attenzione: domani epidemia a {world.epidemic_region} "
+                         "(ogni coniglio lì muore con probabilità 50%).")
+    righe.append("regione | conigli | cibo medio (0-100) | erba alta | acqua | meteo")
+    for r, s in stato(world).items():
+        meteo = s["meteo"] + (f" (ancora {s['giorni_meteo']} giorni)" if s["giorni_meteo"] else "")
+        cibo = "-" if s["cibo_medio"] is None else s["cibo_medio"]
+        righe.append(f"{r} | {s['conigli']} | {cibo} | {s['erba_alta']} celle "
+                     f"({s['erba_alta_pct']}%) | {s['acqua_pct']}% | {meteo}")
+    return "\n".join(righe)
+
+
+# ---------------------------------------------------------------- gli aiutanti
+def nessuno(world, memoria=None):
+    return []
+
+
+def a_caso(world, memoria=None):
+    """Un generatore proprio, per non toccare quello del mondo."""
+    rng = Random(world.seed * 100_000 + world.tick)
+    nome = rng.choice(sorted(STRUMENTI_AIUTANTE))
+    args = {arg: rng.choice(valori) for arg, valori in STRUMENTI_AIUTANTE[nome].items()}
+    return [{"tool": nome, "args": args}]
+
+
+def regole(world, memoria=None):
+    s = stato(world)
+    abitate = [r for r in REGIONI_AIUTANTE if s[r]["conigli"]]
+    if not abitate:
+        return []
+    brutto = [r for r in abitate if s[r]["meteo"] in ("inverno", "siccita")]
+    if brutto:
+        r = max(brutto, key=lambda r: s[r]["conigli"])
+        return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": r}}]
+    r = min(abitate, key=lambda r: s[r]["erba_alta"] / s[r]["conigli"])
+    return [{"tool": "ripristina_erba", "args": {"regione": r}}]
+
+
+DESCRIZIONI = {
+    "ripristina_erba": "Tutte le celle di terra (erba già mangiata o bruciata) della regione "
+                       "tornano subito erba alta. L'acqua non cambia.",
+    "cambia_meteo": "Cambia il meteo della regione per 5 giorni. pioggia: l'erba ricresce il "
+                    "doppio. normale: toglie subito siccità o inverno.",
+}
+DESCRIZIONE_REGIONE = "La regione in cui agire: nord, sud, est, ovest o centro."
+
+SISTEMA = f"""Sei l'aiutante dei conigli in God Mode, un mondo di 128 x 128 celle diviso in \
+5 regioni. Un giocatore cerca di sterminare i conigli con epidemie, incendi, siccità, \
+inverno e acqua. Ogni 5 giorni puoi fare UNA sola azione, in UNA regione, per farli \
+sopravvivere e crescere il più possibile.
+
+Come funziona il mondo:
+- I conigli mangiano erba alta: un pasto dà {FOOD_PER_MEAL} di cibo e la cella diventa terra.
+- Ogni passo (8 al giorno) un coniglio perde {HUNGER_PER_TICK} di cibo, {WINTER_HUNGER_PER_TICK} \
+d'inverno. Se resta a 0 muore di fame.
+- La terra torna erba da sola molto lentamente: {GRASS_REGROWTH} celle al giorno su tutta la \
+mappa, il doppio con la pioggia, un terzo con la siccità, niente d'inverno.
+- Con abbastanza cibo i conigli si riproducono.
+- Un meteo diverso da normale dura 5 giorni, poi torna normale da solo.
+
+Guarda lo stato del mondo e chiama esattamente uno strumento: l'azione che secondo te \
+salva o fa crescere più conigli nei prossimi 5 giorni. Nessuno strumento può togliere \
+acqua, fermare un'epidemia o aggiungere conigli."""
+
+
+def configura(provider="groq", modello=None):
+    import kit_llm
+    from dotenv import find_dotenv, load_dotenv
+    load_dotenv(find_dotenv(usecwd=True))
+    kit_llm.configura(provider, modello)
+
+
+# ---------------------------------------------------------------- la memoria
+class Memoria:
+    """Cosa ricorda l'aiutante in una partita: per ogni turno i fatti (conigli,
+    nascite, morti per causa dal turno prima), l'azione, l'esito e il racconto.
+
+    Si tiene una "foto" del mondo dopo ogni azione: al turno dopo, la
+    differenza con la foto dice cosa è successo nel frattempo.
+    """
+    def __init__(self):
+        self.diario = []
+        self.foto = None
+
+    @staticmethod
+    def _foto(world):
+        return {"giorno": world.tick // TICKS_PER_DAY + 1, "conigli": len(world.rabbits),
+                "nascite": world.births, "morti": {k.value: v for k, v in world.deaths.items()}}
+
+    def accaduto(self, world):
+        """Cosa è successo dal turno prima, in una frase di fatti."""
+        ora = self._foto(world)
+        if self.foto is None:
+            return f"Primo turno: giorno {ora['giorno']}, {ora['conigli']} conigli."
+        prima = self.foto
+        morti = {c: n - prima["morti"].get(c, 0) for c, n in ora["morti"].items()}
+        morti = ", ".join(f"{c} {n}" for c, n in sorted(morti.items(), key=lambda m: -m[1]) if n)
+        meteo = ", ".join(f"{r} {m}" for r, m in world.meteo.items() if m != "normale") or "normale ovunque"
+        return (f"Dal giorno {prima['giorno']} al giorno {ora['giorno']}: conigli da {prima['conigli']} "
+                f"a {ora['conigli']}, nati {ora['nascite'] - prima['nascite']}, morti: {morti or 'nessuno'}. "
+                f"Meteo adesso: {meteo}.")
+
+    def registra(self, world, accaduto, chiamata, esito, racconto=""):
+        """Dopo l'azione: una voce nel diario e una foto nuova."""
+        azione = "nessuna" if chiamata is None else (
+            f"{chiamata['tool']}({', '.join(f'{k}={v}' for k, v in chiamata['args'].items())})")
+        self.diario.append({"giorno": world.tick // TICKS_PER_DAY + 1, "accaduto": accaduto,
+                            "azione": azione, "esito": esito, "racconto": racconto})
+        self.foto = self._foto(world)
+
+    def in_testo(self, ultime=4):
+        if not self.diario:
+            return "Il diario è vuoto: è il tuo primo turno."
+        return "\n".join(f"- giorno {v['giorno']}: {v['accaduto']} Hai fatto {v['azione']} "
+                         f"({v['esito']}). Il tuo racconto: {v['racconto'] or '-'}"
+                         for v in self.diario[-ultime:])
+
+
+REGOLA_MEMORIA = """
+
+Hai una memoria: il diario dei tuoi turni precedenti e cosa è successo dall'ultimo turno. \
+Usala per capire cosa sta facendo il giocatore e se le tue azioni hanno funzionato. In ogni \
+chiamata scrivi nel campo racconto due frasi brevi per il giocatore: cosa è successo negli \
+ultimi giorni e perché scegli questa azione."""
+DESCRIZIONE_RACCONTO = ("Due frasi brevi: cosa è successo negli ultimi giorni e perché scegli "
+                        "questa azione.")
+
+
+def testo_per_llm(world, memoria=None):
+    """Il messaggio per l'LLM: lo stato, e con la memoria anche cosa è successo e il diario."""
+    testo = stato_in_testo(world)
+    if memoria is not None:
+        testo += (f"\n\nCosa è successo dall'ultimo turno: {memoria.accaduto(world)}"
+                  f"\n\nIl tuo diario:\n{memoria.in_testo()}")
+    return testo
+
+
+def llm(world, memoria=None):
+    """L'aiutante LLM senza memoria: lo stato del mondo, poi una chiamata al modello."""
+    return llm_da_testo(testo_per_llm(world), world.seed, world.tick)
+
+
+def llm_memoria(world, memoria):
+    """L'aiutante LLM con memoria e racconto."""
+    return llm_da_testo(testo_per_llm(world, memoria), world.seed, world.tick, con_racconto=True)
+
+
+def _schemi(con_racconto):
+    from sistema_llm import schemi
+    out = schemi(strumenti=STRUMENTI_AIUTANTE, descrizioni=DESCRIZIONI,
+                 descrizione_regione=DESCRIZIONE_REGIONE)
+    for s in out:   # per l'aiutante tutti gli argomenti sono obbligatori, regione compresa
+        s["function"]["parameters"]["required"] = list(s["function"]["parameters"]["properties"])
+    if con_racconto:
+        for s in out:
+            parametri = s["function"]["parameters"]
+            parametri["properties"]["racconto"] = {"type": "string", "description": DESCRIZIONE_RACCONTO}
+            parametri["required"] = parametri["required"] + ["racconto"]
+    return out
+
+
+def llm_da_testo(testo, seed=None, tick=None, con_racconto=False):
+    """Una chiamata al modello con il messaggio già in testo (così nel gioco gira
+    in un thread senza leggere il mondo). Si tiene solo la prima tool call:
+    l'aiutante fa un'azione per turno. Il racconto si toglie dagli argomenti
+    prima del validatore e resta in llm_da_testo.ultima["racconto"]. Se l'API
+    non risponde, nessuna azione, e l'errore va nel log."""
+    import kit_llm
+    t0 = time.perf_counter()
+    riga = {"seed": seed, "tick": tick, "messaggio": testo, "memoria": con_racconto,
+            "modello": kit_llm.STATO["modello"]}
+    chiamate = []
+    try:
+        sistema = SISTEMA + (REGOLA_MEMORIA if con_racconto else "")
+        msg = kit_llm.chiama_con_tool(
+            [{"role": "system", "content": sistema}, {"role": "user", "content": testo}],
+            _schemi(con_racconto))
+        for tc in msg.get("tool_calls", [])[:1]:
+            try:
+                args = json.loads(tc["function"]["arguments"] or "{}")
+            except json.JSONDecodeError:
+                args = {"_json_non_leggibile": tc["function"]["arguments"]}
+            riga["racconto"] = str(args.pop("racconto", "") or "")
+            chiamate.append({"tool": tc["function"]["name"], "args": args})
+        riga["testo"] = msg.get("content", "")
+        riga["tool_call_ricevute"] = len(msg.get("tool_calls", []))
+    except Exception as e:
+        riga["errore"] = f"{type(e).__name__}: {e}"
+    riga.update(chiamate=chiamate, latenza_s=round(time.perf_counter() - t0, 3))
+    LOG.parent.mkdir(exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(json.dumps(riga, ensure_ascii=False) + "\n")
+    llm_da_testo.ultima = riga
+    return chiamate
+
+
+AIUTANTI = {"nessuno": nessuno, "a_caso": a_caso, "regole": regole, "llm": llm,
+            "llm_memoria": llm_memoria}
+
+
+if __name__ == "__main__":
+    from world import World
+    w = World(1)
+    for _ in range(10 * TICKS_PER_DAY):
+        w.step()
+    print(stato_in_testo(w))
+    print("regole:", regole(w))

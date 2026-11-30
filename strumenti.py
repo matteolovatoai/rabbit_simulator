@@ -13,6 +13,15 @@ STRUMENTI = {
     "ripristina_erba": {"regione": REGIONI},
     "cambia_meteo": {"evento": ["pioggia", "siccita", "inverno", "normale"], "regione": REGIONI},
     "catastrofe": {"tipo": ["epidemia", "incendio"], "regione": REGIONI},
+    "crea_acqua": {"forma": ["fiume", "lago"], "regione": REGIONI},
+}
+
+# L'aiutante (aiutante.py) fa crescere i conigli: un'azione ogni 5 giorni, in
+# una regione sola, con gli strumenti che aiutano.
+REGIONI_AIUTANTE = [r for r in REGIONI if r != "tutto"]
+STRUMENTI_AIUTANTE = {
+    "ripristina_erba": {"regione": REGIONI_AIUTANTE},
+    "cambia_meteo": {"evento": ["pioggia", "normale"], "regione": REGIONI_AIUTANTE},
 }
 
 STRUMENTI_PARTITA = {
@@ -28,12 +37,13 @@ def normalizza(chiamata):
     return {"tool": chiamata.get("tool"), "args": args}
 
 
-def valida(chiamata):
-    """None se la chiamata si può eseguire, altrimenti il motivo del rifiuto."""
+def valida(chiamata, strumenti=STRUMENTI):
+    """None se la chiamata si può eseguire con questi strumenti, altrimenti il
+    motivo del rifiuto."""
     nome, args = chiamata["tool"], chiamata["args"]
-    if nome not in STRUMENTI:
+    if nome not in strumenti:
         return f"lo strumento {nome!r} non esiste"
-    ammessi = STRUMENTI[nome]
+    ammessi = strumenti[nome]
     for arg in ammessi:
         if arg not in args:
             return f"manca l'argomento {arg}"

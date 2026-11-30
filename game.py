@@ -4,13 +4,14 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from random import Random
 from secrets import randbits
 
 import pygame
 
 from azioni import celle_di, esegui
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SPRING_START_DAY, TICKS_PER_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASONS, SPRING_START_DAY, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -22,6 +23,7 @@ MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
 MAP_PIXELS = MAP_SIZE * CELL
 MAP_VIEW = pygame.Rect(MAP_ORIGIN[0], MAP_ORIGIN[1], MAP_PIXELS, MAP_PIXELS)
+SEASON_PREVIEW_BUTTON = pygame.Rect(MAP_VIEW.right - 188, MAP_VIEW.bottom - 40, 176, 28)
 ZOOM_MIN = 1.0
 ZOOM_MAX = 4.0
 ZOOM_STEP = 0.25
@@ -57,6 +59,13 @@ SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
 WARNING = "#f9b36c"
+SEASON_BANNER_MS = 4200
+SEASON_STYLES = {
+    "Autunno": ((255, 157, 82), "Inizia l’autunno", "L’erba ricresce al ritmo normale."),
+    "Inverno": ((192, 229, 255), "Inizia l’inverno", "Con il freddo l’erba ricresce molto lentamente."),
+    "Primavera": ((255, 167, 205), "Inizia la primavera", "L’erba ricresce al doppio del ritmo normale."),
+    "Estate": ((255, 225, 112), "Inizia l’estate", "Con il caldo la ricrescita dell’erba rallenta."),
+}
 TERRAIN_ASSETS = {
     Terrain.TALL_GRASS: "erba-alta.png",
     Terrain.SHORT_GRASS: "erba.png",
@@ -225,6 +234,10 @@ class Game:
         self.dragging_speed = False
         self.paused = False
         self.elapsed_ms = 0
+        self.season_banner_ms = SEASON_BANNER_MS
+        self.season_animation_ms = 0
+        self.season_preview_index = -1
+        self.season_preview_ms = 0
         self.selected_id: int | None = None
         self.set_command_focus(False)
         self.comando = ""
@@ -269,7 +282,10 @@ class Game:
 
     def advance_tick(self):
         previous_result = self.world.challenge_won
+        previous_season = self.world.season
         self.world.step()
+        if self.world.season != previous_season:
+            self.season_banner_ms = SEASON_BANNER_MS
         if self.world.finished or self.world.challenge_won != previous_result:
             self.paused = True
             self.elapsed_ms = 0
@@ -320,6 +336,10 @@ class Game:
                 if rect.collidepoint(event.pos):
                     self.control(key)
                     return True
+            if SEASON_PREVIEW_BUTTON.collidepoint(event.pos):
+                self.season_preview_index = (self.season_preview_index + 1) % len(SEASONS)
+                self.season_preview_ms = SEASON_BANNER_MS
+                return True
             self.select(event.pos)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (2, 3):
             if MAP_VIEW.collidepoint(event.pos):
@@ -351,6 +371,9 @@ class Game:
         return True
 
     def update(self, elapsed_ms: int):
+        self.season_animation_ms += elapsed_ms
+        self.season_banner_ms = max(0, self.season_banner_ms - elapsed_ms)
+        self.season_preview_ms = max(0, self.season_preview_ms - elapsed_ms)
         self.applica_comando()   # anche in pausa: il comando cambia subito il mondo
         if self.paused:
             return
@@ -441,6 +464,30 @@ class View:
         self.rabbit_sprites: dict[tuple[bool, tuple[int, int]], pygame.Surface] = {}
         self.warning_region = None
         self.warning_surface = None
+        self.season_layer = pygame.Surface(MAP_VIEW.size, pygame.SRCALPHA)
+        self.season_tints = {}
+        rng = Random(0)
+        self.season_particles = [
+            (rng.random(), rng.random(), rng.uniform(0.7, 1.3), rng.randint(3, 7))
+            for _ in range(72)
+        ]
+        self.season_banners = {}
+        for season, (color, heading_text, message) in SEASON_STYLES.items():
+            tint = pygame.Surface(MAP_VIEW.size).convert()
+            tint.fill(color)
+            tint.set_alpha(28)
+            self.season_tints[season] = tint
+            for preview, title in ((False, heading_text), (True, f"Anteprima · {season}")):
+                heading = self.title.render(title, True, color)
+                detail = self.body.render(message, True, TEXT)
+                width = max(heading.get_width(), detail.get_width()) + 56
+                banner = pygame.Surface((width, 86), pygame.SRCALPHA)
+                rect = banner.get_rect()
+                pygame.draw.rect(banner, PANEL, rect, border_radius=10)
+                pygame.draw.rect(banner, color, rect, width=2, border_radius=10)
+                banner.blit(heading, heading.get_rect(midtop=(rect.centerx, 12)))
+                banner.blit(detail, detail.get_rect(midtop=(rect.centerx, 48)))
+                self.season_banners[season, preview] = banner
         self.terrain_sprites = {
             tile: pygame.transform.smoothscale(
                 pygame.image.load(ASSETS / filename).convert(), (CELL, CELL)
@@ -518,6 +565,37 @@ class View:
             self.zoom_key = key
         self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
 
+    def draw_season_particles(self, season: str, seconds: float):
+        color, _, _ = SEASON_STYLES[season]
+        self.season_layer.fill((0, 0, 0, 0))
+        particle_color = (*color, 210)
+        vertical_speed = -30 if season == "Estate" else 60
+        for left, top, speed, size in self.season_particles:
+            drift = math.sin(seconds * 2 + top * math.tau) * 18
+            x = round(left * MAP_PIXELS + drift) % MAP_PIXELS
+            y = round(top * MAP_PIXELS + seconds * vertical_speed * speed) % MAP_PIXELS
+            if season == "Estate":
+                pygame.draw.line(self.season_layer, particle_color, (x - size, y), (x + size, y))
+                pygame.draw.line(self.season_layer, particle_color, (x, y - size), (x, y + size))
+            elif season == "Autunno":
+                pygame.draw.ellipse(self.season_layer, particle_color,
+                                    (x - size, y - size // 2, 2 * size, size))
+                pygame.draw.line(self.season_layer, (*color, 140),
+                                 (x - size - 2, y + 1), (x + size - 2, y - 1))
+            elif season == "Inverno":
+                pygame.draw.circle(self.season_layer, particle_color, (x, y), size - 1)
+            else:
+                petal = max(1, size // 3)
+                for dx, dy in ((-petal, 0), (petal, 0), (0, -petal), (0, petal)):
+                    pygame.draw.circle(self.season_layer, particle_color, (x + dx, y + dy), petal)
+                pygame.draw.circle(self.season_layer, (255, 226, 137, 230), (x, y), 1)
+        self.screen.blit(self.season_layer, MAP_VIEW.topleft)
+
+    def draw_season_banner(self, season: str, remaining: int, preview: bool):
+        banner = self.season_banners[season, preview]
+        banner.set_alpha(round(255 * min(1.0, remaining / 850)))
+        self.screen.blit(banner, banner.get_rect(midtop=(MAP_VIEW.centerx, MAP_VIEW.top + 24)))
+
     def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
         size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
         key = (old, size)
@@ -560,8 +638,10 @@ class View:
         phase = "Luce" if world.daylight else "Notte"
         self.text(f"Giorno {day}  ·  {phase}", (x, 234), ACCENT, self.title)
         unit = "giorno" if world.days_until_season == 1 else "giorni"
-        self.text(f"{world.season} · {world.next_season} tra {world.days_until_season} {unit}",
-                  (x, 268), TEXT, self.small)
+        season = world.season
+        self.text(season, (x, 268), SEASON_STYLES[season][0], self.small)
+        self.text(f" · {world.next_season} tra {world.days_until_season} {unit}",
+                  (x + self.small.size(season)[0], 268), TEXT, self.small)
         if world.epidemic_region is not None:
             self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
                       (x, 290), WARNING, self.small)
@@ -713,6 +793,9 @@ class View:
     def draw(self, game: Game, fullscreen: bool):
         self.screen.fill(BACKGROUND)
         self.draw_terrain(game.world, game.camera)
+        preview = game.season_preview_ms > 0
+        season = SEASONS[game.season_preview_index] if preview else game.world.season
+        self.screen.blit(self.season_tints[season], MAP_VIEW.topleft)
         map_clip = MAP_VIEW.copy()
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
@@ -720,7 +803,17 @@ class View:
         for rabbit in game.world.rabbits:
             self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)
         self.screen.set_clip(None)
+        self.draw_season_particles(season, game.season_animation_ms / 1000)
+        remaining = game.season_preview_ms if preview else game.season_banner_ms
+        if remaining:
+            self.draw_season_banner(season, remaining, preview)
         self.draw_zoom_hint(game.camera)
+        pygame.draw.rect(self.screen, CONTROL, SEASON_PREVIEW_BUTTON, border_radius=6)
+        pygame.draw.rect(self.screen, SEASON_STYLES[season][0] if preview else "#40515c",
+                         SEASON_PREVIEW_BUTTON, width=1, border_radius=6)
+        label = "Stagione successiva" if preview else "Anteprima stagioni"
+        text = self.small.render(label, True, TEXT)
+        self.screen.blit(text, text.get_rect(center=SEASON_PREVIEW_BUTTON.center))
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)

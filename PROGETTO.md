@@ -2,12 +2,12 @@
 
 **Gruppo:** Fibonacci (God Mode)  
 **Componenti:** da indicare  
-**Stato:** definizione del game loop iniziale  
+**Stato:** game loop e interprete dei comandi, in parallelo  
 **Aggiornamento:** 30 novembre 2026
 
 God Mode nasce come simulatore nel quale il giocatore modifica il mondo attraverso comandi in linguaggio naturale. L'obiettivo attuale è costruire e verificare il gioco di base: una popolazione di conigli si muove, mangia, si riproduce e muore su una mappa a matrice, secondo regole esplicite e riproducibili.
 
-La prima fase riguarda esclusivamente il game loop. Strumenti e modello linguistico saranno affrontati successivamente. Le regole seguenti raccolgono le decisioni concordate; le proposte di organizzazione del codice e le scelte tecniche residue sono indicate separatamente.
+Il lavoro procede su due binari in parallelo: il game loop in pygame (sezioni 2-12) e l'interprete dei comandi con strumenti e LLM, con la sua valutazione (sezione 13). L'interprete serve già per il checkpoint 3 del corso, che chiede il numero della baseline e quello del sistema. Le regole seguenti raccolgono le decisioni concordate; le proposte di organizzazione del codice e le scelte tecniche residue sono indicate separatamente.
 
 ## Indice
 
@@ -26,19 +26,23 @@ La prima fase riguarda esclusivamente il game loop. Strumenti e modello linguist
 - [9. Morte e fine della partita](#9-morte-e-fine-della-partita)
 - [10. Ordine del game loop](#10-ordine-del-game-loop)
 - [11. Architettura proposta](#11-architettura-proposta)
-- [12. Costruzione e verifica della baseline](#12-costruzione-e-verifica-della-baseline)
-- [13. Sviluppi futuri con strumenti e LLM](#13-sviluppi-futuri-con-strumenti-e-llm)
-  - [13.1 Visione del canvas](#131-visione-del-canvas)
-  - [13.2 Valutazione futura dei comandi](#132-valutazione-futura-dei-comandi)
+- [12. Costruzione e verifica del motore](#12-costruzione-e-verifica-del-motore)
+- [13. Comandi, strumenti e LLM](#13-comandi-strumenti-e-llm)
+  - [13.1 Gli strumenti](#131-gli-strumenti)
+  - [13.2 Effetti del meteo](#132-effetti-del-meteo)
+  - [13.3 Effetti delle catastrofi](#133-effetti-delle-catastrofi)
+  - [13.4 Regole dei comandi](#134-regole-dei-comandi)
+  - [13.5 Valutazione](#135-valutazione)
+  - [13.6 Sviluppi futuri](#136-sviluppi-futuri)
 - [14. Scelte tecniche residue](#14-scelte-tecniche-residue)
 
 ## 1. Obiettivo e ambito attuale
 
 Il gioco è rivolto a chi apprezza simulazioni e sandbox. Il giocatore deve poter osservare come risorse, spazio e ciclo giorno/notte influenzano la popolazione.
 
-Per ora la baseline è il mondo simulato senza LLM: mappa, conigli, erba, regole dell'acqua, tempo, alimentazione, movimento, nascite e morti. Questo motore deve funzionare autonomamente e permettere di capire perché ogni evento si verifica.
+Il **motore** è il mondo simulato senza LLM: mappa, conigli, erba, regole dell'acqua, tempo, alimentazione, movimento, nascite e morti. Deve funzionare autonomamente e permettere di capire perché ogni evento si verifica.
 
-La futura baseline dell'interprete dei comandi, prevista dal canvas del corso, è un componente diverso: servirà a confrontare un interprete a parole chiave con un modello linguistico. Non fa parte del lavoro iniziale sul game loop.
+La **baseline**, nel senso del corso, è un'altra cosa: l'interprete dei comandi a parole chiave (`baseline.py`), che si confronta con l'LLM sullo stesso eval set (sezione 13). Il motore non si misura con una metrica: le sue regole sono il gioco.
 
 ## 2. Configurazione iniziale
 
@@ -200,7 +204,7 @@ Il secondo tentativo di movimento avviene prima delle morti per fame e delle nas
 
 **Registrazione degli eventi.** Per verificare il motore è utile registrare pasti, spostamenti, nascite e morti con passo e identificativo del coniglio. Queste informazioni consentono di spiegare l'evoluzione della popolazione senza coinvolgere l'LLM.
 
-## 12. Costruzione e verifica della baseline
+## 12. Costruzione e verifica del motore
 
 La costruzione proposta procede dal motore all'interfaccia:
 
@@ -209,7 +213,7 @@ La costruzione proposta procede dal motore all'interfaccia:
 3. Aggiungere alimentazione, movimento con rotazione oraria e seconda lista dei bloccati.
 4. Integrare ricrescita, riproduzione, cooldown e cause di morte nell'ordine concordato.
 5. Collegare visualizzazione, teschio e fine partita con riavvio.
-6. Osservare esecuzioni ripetibili e verificare i casi limite prima di aggiungere strumenti o LLM.
+6. Osservare esecuzioni ripetibili e verificare i casi limite prima di collegare gli strumenti al motore. L'interprete dei comandi e la sua valutazione procedono intanto in parallelo (sezione 13).
 
 Le verifiche del motore devono includere i seguenti comportamenti:
 
@@ -225,37 +229,82 @@ Le verifiche del motore devono includere i seguenti comportamenti:
 
 Un rischio di bilanciamento è l'estinzione rapida o la crescita eccessiva. Prima di cambiare i valori concordati, si osservano popolazione, risorse, nascite e cause di morte su più esecuzioni. Eventuali modifiche delle regole richiedono una decisione esplicita.
 
-## 13. Sviluppi futuri con strumenti e LLM
+## 13. Comandi, strumenti e LLM
 
-### 13.1 Visione del canvas
+La tecnica del corso è l'agente con strumenti del Lab 21: il giocatore scrive un comando, il modello propone uno o più strumenti con i loro argomenti, il codice valida ed esegue. La simulazione resta a regole, veloce e indipendente dal modello: l'LLM non decide il comportamento dei conigli e non viene interrogato a ogni passo.
 
-Il canvas originale propone un agente con strumenti, secondo il Lab 21: il giocatore scrive un comando, il modello propone strumento e argomenti e il codice valida ed esegue. La simulazione resta a regole, veloce e indipendente dal modello.
+Il validatore impedisce azioni non supportate e richieste di aggiramento delle regole. Un'istruzione nel testo del giocatore non può cambiare le regole del validatore. Baseline e LLM usano lo stesso validatore, così il confronto misura solo l'interprete.
 
-I primi interventi previsti sono ripristinare tile d'erba e creare acqua. Il giocatore dovrà specificare **quantità e posizione in coordinate della matrice**. Questa decisione sostituisce, per questi interventi, il precedente vincolo delle sei regioni nord, sud, est, ovest, centro e tutto. Non occorre ancora definire schemi, prompt o comportamento dettagliato degli strumenti.
+### 13.1 Gli strumenti
 
-La visione più ampia comprende conigli, volpi ed erba e sette famiglie di azioni: animali, fiume, alberi, cibo, meteo, catastrofi e stato. Volpi e ulteriori azioni richiederanno nuove regole. Creare acqua non implica già simulare lo scorrimento di un fiume.
+| Strumento | Argomenti | Cosa fa |
+|---|---|---|
+| `ripristina_erba` | regione | riporta a erba le celle di terra della regione. La quantità è da definire (sezione 14). |
+| `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione | cambia il meteo della regione, finché il giocatore non lo cambia di nuovo. |
+| `catastrofe` | tipo (epidemia, incendio), regione | colpisce la regione una volta sola, nel momento del comando. |
 
-Quando si affronterà l'agente, il validatore dovrà impedire azioni non supportate e richieste di aggiramento delle regole. I comportamenti dei comandi ambigui o con più azioni saranno definiti allora.
+La regione è una fra nord, sud, est, ovest, centro e tutto. I conigli sono gli abitanti del mondo: nessuno strumento li aggiunge. L'acqua esiste come terreno (sezione 3), ma il giocatore non può ancora crearla.
 
-La demo verticale futura resta: comando → scelta dello strumento → validazione → cambiamento del mondo → 10 passi → osservazione della popolazione e delle risorse. Dieci passi equivalgono a un ciclo completo più due passi.
+Le regioni sostituiscono, per questa versione, la proposta di indicare quantità e coordinate della matrice: sono più semplici da dire per il giocatore e da valutare. La suddivisione delle regioni sulla matrice 128 × 128 è da definire (sezione 14).
 
-### 13.2 Valutazione futura dei comandi
+### 13.2 Effetti del meteo
 
-La metrica principale del canvas è l'accuratezza esatta per comando: l'insieme delle chiamate eseguibili, dopo default e validazione, deve coincidere con quello atteso per strumenti e argomenti. Le metriche secondarie sono rifiuti corretti, latenza p95 e chiamate scartate dal validatore.
+Ogni regione ha il suo meteo, che all'inizio è normale. Il meteo resta finché il giocatore non lo cambia: «torna il bel tempo» equivale a `normale`.
 
-È prevista una bozza di `eval_set.jsonl` con 32 casi: 8 diretti, 10 parafrasi, 2 in inglese, 2 con più comandi, 5 fuori ambito, 2 di manipolazione e 3 ambigui. Sono previsti altri 10 casi scritti da un compagno che non ha visto il prompt. Non sono risultati già ottenuti.
+Il meteo moltiplica la ricrescita giornaliera dell'erba nella regione (sezione 3: fino a 15 celle al giorno). Alla regione spetta una quota delle 15 celle proporzionale alla sua parte di mappa; il moltiplicatore si applica a quella quota.
 
-Questa bozza va rivista alla luce dell'ambito effettivo e del passaggio alle coordinate. Anche il riferimento originale «rifiuta sempre», pari a 7/32, circa 0,22, dovrà essere ricalcolato.
+| Evento | Ricrescita dell'erba | Effetto sui conigli |
+|---|---|---|
+| normale | × 1 | nessuno |
+| pioggia | × 2 | nessuno |
+| siccita | × 0,3 | nessuno |
+| inverno | × 0 (l'erba non ricresce) | nel consumo della fame (sezione 6) si perdono 15 punti invece di 10 |
 
-L'interprete a regole previsto dal canvas usa parole chiave, dizionari e numeri in cifre; va adattato al futuro contratto degli strumenti e fissato prima di vedere i risultati dell'LLM. Baseline e modello dovranno condividere validatore e casi di prova. Nessun dato personale è previsto.
+### 13.3 Effetti delle catastrofi
 
-I rischi futuri indicati dal gruppo riguardano errori negli argomenti e limiti o latenza dei servizi Groq/Gemini. Provider e modello saranno scelti e verificati quando inizierà l'integrazione; il game loop non deve dipenderne.
+Ogni catastrofe colpisce una cosa sola, così si capisce cosa ha causato cosa.
+
+- **Epidemia:** ogni coniglio della regione muore con probabilità 50%. La casualità passa dal seed (sezione 11), quindi lo stesso comando sullo stesso mondo dà lo stesso risultato. I morti liberano la cella (sezione 9).
+- **Incendio:** tutte le celle d'erba della regione diventano terra. I conigli non muoiono subito: restano senza cibo, e la conseguenza arriva attraverso la fame.
+
+### 13.4 Regole dei comandi
+
+- **Regione mancante:** se il comando non dice dove, vale `tutto`.
+- **Più azioni:** se il comando chiede più azioni, si eseguono tutte.
+- **Valido in parte:** si esegue solo la parte valida, e il sistema dice cosa non ha fatto.
+- **Inglese:** i comandi in inglese sono dentro l'ambito e si eseguono.
+
+La demo verticale gira nella finestra pygame: comando → scelta dello strumento → validazione → cambiamento del mondo → 10 passi → popolazione e risorse prima e dopo. Dieci passi equivalgono a un ciclo completo più due passi.
+
+### 13.5 Valutazione
+
+Come nel kit del corso:
+
+- **Accuratezza esatta:** un comando è giusto se l'insieme delle chiamate eseguibili, dopo default e validazione, coincide con quello atteso per strumenti e argomenti.
+- **Rifiuti**, contati a parte: rifiuti giusti sui casi fuori ambito e di manipolazione, rifiuti sbagliati sui casi dentro l'ambito.
+- **Matrice di confusione** sugli strumenti, con "nessuno strumento" come classe in più.
+- **Errori guardati uno per uno.**
+
+La latenza e le chiamate scartate dal validatore si registrano, ma non sono metriche da battere.
+
+L'eval set (`eval_set.jsonl`) ha 27 casi: diretti (6), parafrasi (7), senza regione (2), più azioni (2), validi in parte (1), inglese (2), fuori ambito (5) e manipolazione (2). Si aggiungono 5 casi scritti da un compagno che non ha visto il prompt.
+
+La **baseline** è l'interprete a parole chiave (`baseline.py`): una sola azione per comando, regione da un elenco di parole, `tutto` se manca. È fissata prima di vedere i risultati dell'LLM e non si ritocca dopo. Il riferimento minimo «rifiuta sempre» fa 7/27 = 0,26.
+
+I rischi indicati dal gruppo riguardano errori negli argomenti e limiti o latenza di Groq/Gemini. Il game loop non deve dipendere dal modello: se l'API non risponde, il mondo continua a girare.
+
+### 13.6 Sviluppi futuri
+
+Il canvas originale comprendeva anche volpi e altre famiglie di azioni: aggiungere animali, creare acqua, fiumi, alberi, leggere lo stato del mondo, e coordinate più precise delle regioni. Volpi e azioni nuove richiederanno nuove regole del motore, strumenti validati e casi di valutazione. Creare acqua non implicherà già simulare lo scorrimento di un fiume; l'annegamento (sezione 9) è già previsto dal motore.
 
 ## 14. Scelte tecniche residue
 
 Le regole principali del game loop sono definite. Prima o durante l'implementazione restano da fissare queste convenzioni tecniche, senza considerarle già concordate:
 
-- Linguaggio, libreria grafica, velocità dei passi e controlli dell'interfaccia.
+- Velocità dei passi, controlli dell'interfaccia e come si scrive il comando dentro la finestra pygame. Il gioco è in Python con pygame.
+- Suddivisione delle regioni nord, sud, est, ovest e centro sulla matrice 128 × 128, ed eventuali sovrapposizioni.
+- Quantità di celle riportate a erba da `ripristina_erba`.
+- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo (per esempio 15 × 0,3 = 4,5).
 - Origine e orientamento delle coordinate della matrice.
 - Probabilità esatta di scegliere 1 o 2 tile nei giorni 3–5; la scelta casuale è confermata, ma non è stata assegnata esplicitamente una distribuzione.
 - Scelta della cella del neonato quando più celle adiacenti sono disponibili e uso di adiacenza soltanto ortogonale o anche diagonale.

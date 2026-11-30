@@ -53,9 +53,8 @@ La **baseline**, nel senso del corso, è un'altra cosa: l'interprete dei comandi
 | Acqua | Assente |
 | Popolazione | 5 conigli |
 | Età dei conigli | 0 passi trascorsi dalla nascita, giorno di vita 1 |
-| Fame | 100 su 100 |
-| Pasti accumulati | 0 |
-| Cooldown riproduttivo | Nessuno |
+| Cibo | 100 su 100 (conigli sazi) |
+| Pasti consumati | 0 |
 | Occupazione | Al massimo un coniglio per cella |
 
 I conigli iniziali sono collocati ad almeno 10 tile di distanza tra loro. La distanza si misura sommando lo scarto orizzontale e quello verticale tra le celle. La condizione vale per qualsiasi coppia di posizioni iniziali e non introduce coppie riproduttive: ogni coniglio può generare un figlio autonomamente.
@@ -68,7 +67,7 @@ La mappa è una matrice. Terreno e presenza di un coniglio sono informazioni dis
 - **Terra:** è attraversabile ma non offre cibo.
 - **Acqua:** non è attraversabile. Se una cella occupata viene trasformata in acqua, il coniglio annega e muore.
 
-All'inizio di ogni nuovo giorno del mondo, fino a 15 celle di terra scelte casualmente tornano erba. Le celle selezionate sono distinte; se ce ne sono meno di 15, ricrescono tutte quelle disponibili. L'acqua non viene trasformata dalla ricrescita. All'avvio tutta la mappa è già erba.
+All'inizio di ogni nuovo giorno del mondo, fino a 5 celle di terra scelte casualmente tornano erba. Le celle selezionate sono distinte. Se ce ne sono meno di 5, ricrescono tutte quelle disponibili. L'acqua non viene trasformata dalla ricrescita. All'avvio tutta la mappa è già erba.
 
 La prima versione non deve ancora definire il comando per creare acqua, ma il motore deve rispettarne il comportamento quando presente.
 
@@ -78,7 +77,7 @@ La prima versione non deve ancora definire il comando per creare acqua, ma il mo
 
 Un giorno completo del mondo dura 8 passi logici, detti anche frame: 5 di luce seguiti da 3 di notte. Un passo logico è un aggiornamento delle regole, indipendente dalla frequenza di disegno dello schermo.
 
-Di giorno i conigli possono mangiare o muoversi. Di notte dormono: non mangiano e non si muovono. La fame continua a diminuire, l'età e il cooldown avanzano e le nascite possono avvenire anche durante la notte.
+Di giorno i conigli possono mangiare o muoversi. Di notte dormono e continuano a consumare la riserva di cibo. L'età avanza a ogni passo. Le nascite avvengono durante i passi diurni in cui il genitore mangia.
 
 Il ciclo del mondo è condiviso, mentre l'età è personale. Un coniglio nato al passo globale 12 ha vissuto 8 passi al passo 20: ha completato il primo giorno di vita ed entra nel secondo, indipendentemente dalla fase del mondo.
 
@@ -86,26 +85,24 @@ Il ciclo del mondo è condiviso, mentre l'età è personale. Un coniglio nato al
 
 Il giorno di vita 1 comincia alla nascita. Ogni 8 passi trascorsi dalla nascita inizia il giorno di vita successivo. Finché il coniglio è vivo, il giorno di vita è la parte intera dei passi vissuti divisi per 8, più 1.
 
-| Passi trascorsi dalla nascita | Giorno di vita | Può riprodursi | Movimento diurno | Teschio |
-| --- | --- | --- | --- | --- |
-| 0–7 | 1 | No | 1 tile | No |
-| 8–15 | 2 | No | 1 tile | No |
-| 16–23 | 3 | Sì | 1 o 2 tile | No |
-| 24–31 | 4 | Sì | 1 o 2 tile | No |
-| 32–39 | 5 | Sì | 1 o 2 tile | No |
-| 40–47 | 6 | No | 1 tile | Rosso |
-| 48–55 | 7 | No | 1 tile | Rosso |
-| 56 | Fine del giorno 7 | Morte per vecchiaia | Nessuno | — |
+| Giorni di vita | Può riprodursi | Movimento diurno |
+| --- | --- | --- |
+| 1–2 | No | 1 tile |
+| 3–5 | Sì | 1 o 2 tile |
+| 6–7 | Sì | 1 tile |
+| 8 in poi | No | 1 tile |
 
 La possibilità di riprodursi nella tabella richiede anche tutte le condizioni della sezione 8.
 
-Un teschio rosso compare sopra il coniglio all'inizio del giorno di vita 6 e rimane fino alla morte. Segnala quindi gli ultimi due giorni di vita, non soltanto il giorno precedente alla morte. A 56 passi dalla nascita il coniglio muore prima di poter svolgere altre azioni.
+Il rischio di morte parte dallo 0% il primo giorno di vita e cresce di 2 punti percentuali al giorno fino al giorno 15, quando raggiunge il 28%. Dal giorno 16 aumenta di 4 punti percentuali al giorno. È del 32% al giorno 16, del 96% al giorno 32 e resta al 99% dal giorno 33 in poi.
+
+Il motore effettua un solo sorteggio per coniglio prima delle azioni, al primo passo attivo per il giorno 1 e all'inizio di ogni giorno di vita successivo. Una morte dovuta al sorteggio conta come malattia nei giorni 1–14 e come vecchiaia dal giorno 15. Da quel giorno un teschio rosso indica i conigli anziani ancora vivi.
 
 ## 5. Stato del coniglio
 
-Le statistiche principali sono vita, età e fame. **Vita significa vivo o morto**: non esiste una barra di salute separata. La fame è una riserva di nutrimento da 0 a 100, dove un valore alto indica un coniglio più sazio.
+Le statistiche principali sono vita, età e cibo. **Vita** indica se il coniglio è vivo o morto. La barra del cibo mostra la riserva da 0 a 100, con 100 per un coniglio sazio e 0 quando la riserva è esaurita.
 
-Per applicare le regole, ogni coniglio conserva anche posizione, passo di nascita, pasti accumulati dall'ultima nascita di un figlio, ultimo passo in cui ha mangiato e ultimo passo in cui si è riprodotto. Un identificativo stabile permette di distinguerlo dagli altri durante le due scansioni del movimento.
+Ogni coniglio conserva posizione, passo di nascita, numero totale di pasti, ultimo passo in cui ha mangiato e il passo dal quale può tornare a muoversi dopo essersi riprodotto. Un identificativo stabile permette di distinguerlo dagli altri durante le due scansioni del movimento.
 
 Il teschio e il giorno di vita possono essere ricavati dall'età. Un coniglio morto non può mangiare, muoversi o generare figli e libera la propria cella.
 
@@ -115,16 +112,14 @@ Un coniglio può mangiare solo se è giorno, si trova su erba e non ha mangiato 
 
 Quando il pasto è possibile:
 
-- Con fame inferiore a 100, sceglie sempre di mangiare.
-- Con fame pari a 100, sceglie con probabilità del 50% di mangiare e del 50% di muoversi.
+- Con meno di 100 punti di cibo, sceglie sempre di mangiare.
+- Con 100 punti di cibo, ha il 50% di probabilità di mangiare. Altrimenti prova a muoversi se può.
 
-Se non può mangiare durante il giorno, prova a muoversi. Di notte resta fermo. Un passo notturno conta come passo senza pasto: dopo la notte può quindi mangiare anche se aveva mangiato nell'ultimo passo diurno.
+Se non può mangiare durante il giorno, prova a muoversi, salvo il blocco dovuto a una nascita. Di notte resta fermo. Dopo la notte può mangiare anche se aveva mangiato nell'ultimo passo diurno.
 
-Ogni pasto trasforma l'erba in terra, aggiunge 30 punti alla fame fino al massimo di 100 e incrementa il conteggio dei pasti. Anche un pasto scelto a fame 100 consuma l'erba e conta come pasto, pur senza aumentare la barra.
+Ogni pasto trasforma l'erba in terra, aggiunge 30 punti alla riserva fino a un massimo di 100 e incrementa il conteggio dei pasti. Anche un pasto a riserva piena consuma l'erba e conta come pasto.
 
-Dopo la fase delle azioni, ogni coniglio già attivo nel passo perde 10 punti di fame, anche di notte. Sono punti della scala, non percentuali del valore corrente. A zero o meno muore; il valore mostrato si arresta a zero.
-
-Il consumo avviene dopo il pasto: un coniglio che comincia il passo con fame 10 può mangiare, salire a 40 e terminare questa fase a 30. Un coniglio a 100 decide invece la propria azione prima della sottrazione dei 10 punti.
+Dopo le azioni e le nascite, ogni coniglio già attivo consuma 5 punti di cibo con meteo normale, anche di notte. Quando la riserva arriva a 0, il coniglio ha un passo di margine. Se al passo successivo non mangia, muore alla fine di quel passo.
 
 ## 7. Movimento e occupazione delle celle
 
@@ -132,7 +127,7 @@ Il consumo avviene dopo il pasto: un coniglio che comincia il passo con fame 10 
 
 Si usano soltanto le quattro direzioni cardinali. I bordi della matrice bloccano il movimento: non si passa al lato opposto. Una cella d'acqua o occupata da un altro coniglio è bloccata.
 
-Nei giorni di vita 1 e 2 il movimento copre 1 tile; nei giorni 3, 4 e 5 la distanza è scelta casualmente tra 1 e 2 tile; nei giorni 6 e 7 torna a 1 tile.
+Nei giorni di vita 1 e 2 il movimento copre 1 tile. Nei giorni 3, 4 e 5 la distanza è scelta casualmente tra 1 e 2 tile. Dal giorno 6 torna a 1 tile.
 
 La prima direzione provata è casuale. Se la prima cella in quella direzione è bloccata, si prova la direzione successiva in senso orario, fino a esaurire le quattro possibilità. L'ordine circolare è nord, est, sud, ovest.
 
@@ -146,51 +141,46 @@ Se un coniglio che deve muoversi non trova nessuna direzione percorribile, viene
 
 Chi riesce a muoversi nella seconda scansione aggiorna subito la propria posizione. Chi resta bloccato aspetta il passo successivo: non esiste una terza scansione, neppure se un coniglio controllato successivamente libera una cella utile.
 
-Questo controllo aggiuntivo riguarda soltanto il movimento. Non assegna un nuovo pasto, non consuma altri 10 punti di fame e non concede un'azione aggiuntiva a chi aveva già mangiato o si era mosso. Di notte non si eseguono scansioni di movimento.
+Questo controllo aggiuntivo riguarda soltanto il movimento. Il consumo di cibo si applica una volta sola per passo. Di notte i conigli restano fermi.
 
 ## 8. Riproduzione
 
-La riproduzione è individuale: non richiede un partner. Un coniglio vivo può generare un figlio quando:
+Un coniglio si riproduce da solo se, dal giorno di vita 3 al 7 inclusi, mangia e ha una riserva di almeno 90 punti di cibo subito dopo il pasto.
 
-- Si trova nel giorno di vita 3, 4 o 5.
-- Ha accumulato almeno due pasti dall'ultima riproduzione, oppure dalla nascita se non si è mai riprodotto.
-- Non ha un cooldown attivo: dall'ultima riproduzione sono trascorsi almeno 16 passi, equivalenti a 2 giorni.
-- Esiste una cella adiacente libera e non acquatica per il figlio.
+Dopo le azioni, il motore cerca una cella adiacente in una delle quattro direzioni cardinali, libera e non acquatica. Se più genitori sono idonei, il motore li valuta in ordine di identificativo. Se ci sono più celle libere intorno a un genitore, sceglie a caso. Se manca spazio, il coniglio conserva il cibo del pasto e servirà un nuovo pasto qualificante per tentare un'altra nascita.
 
-Non esiste la condizione «non ha fame» e non serve una soglia minima di fame. La riproduzione viene controllata dopo il consumo dei 10 punti e le eventuali morti per fame. Può avvenire anche di notte.
+Ogni nascita costa 40 punti di cibo al genitore, che resta fermo fino all'alba successiva. Può comunque mangiare l'erba sulla propria cella secondo le regole del pasto. Il costo della nascita si applica prima del consumo del passo. Con meteo normale, un coniglio con 60 punti sale a 90 dopo il pasto, scende a 50 con la nascita e chiude il passo a 45.
 
-Alla nascita di un figlio, il conteggio dei pasti del genitore si azzera, parte il cooldown e si sottraggono 50 punti di fame. Il costo è fisso: non dimezza la fame corrente. Se il costo porta la barra a zero o meno, il genitore muore, ma il figlio è nato e rimane nel mondo.
-
-Il figlio parte con età 0, giorno di vita 1, fame 100, zero pasti e nessun cooldown. Occupa una cella adiacente libera e non acquatica e diventa attivo dal passo successivo. Nel passo in cui nasce non mangia, non si muove e non subisce il consumo ordinario della fame.
-
-Se non c'è spazio per il figlio, la nascita è rimandata: non vengono consumati fame o pasti e non parte il cooldown. Al passo successivo tutte le condizioni vengono verificate nuovamente, compresa l'età.
+Il figlio nasce con 100 punti di cibo, al giorno di vita 1 e con zero pasti. Occupa subito la sua cella e diventa attivo dal passo successivo.
 
 ## 9. Morte e fine della partita
 
 Le cause di morte sono:
 
-- **Fame:** barra a zero dopo il consumo del passo o il costo di una nascita.
-- **Vecchiaia:** completamento del giorno di vita 7, a 56 passi dalla nascita.
+- **Fame** se il coniglio inizia il passo con 0 punti di cibo e lo conclude senza mangiare.
+- **Malattia** se il sorteggio giornaliero causa la morte nei giorni di vita 1–14.
+- **Vecchiaia** se il sorteggio giornaliero causa la morte dal giorno di vita 15.
 - **Annegamento:** trasformazione in acqua della cella occupata.
+- **Epidemia** se il coniglio muore per una catastrofe di tipo epidemia (sezione 13.3).
 
 I morti vengono rimossi dall'occupazione della mappa. L'eventuale resa grafica della morte è distinta dallo stato logico: non deve lasciare la cella occupata da un coniglio morto.
 
-Quando non rimane alcun coniglio vivo, la simulazione si ferma e mostra un messaggio di fine partita con la possibilità di ricominciare. Se un genitore muore per il costo della riproduzione ma lascia un figlio vivo, la partita continua.
+Quando non rimane alcun coniglio vivo, la simulazione si ferma e mostra un messaggio di fine partita con la possibilità di ricominciare.
 
 ## 10. Ordine del game loop
 
-L'ordine concordato è aggiornamento del tempo, morte per vecchiaia e ricrescita, azioni, consumo della fame, riproduzione. Le due scansioni del movimento sono entrambe parte della fase delle azioni.
+L'ordine concordato è aggiornamento del tempo, controllo della mortalità e ricrescita, azioni, riproduzione e consumo del cibo. Le due scansioni del movimento sono entrambe parte della fase delle azioni.
 
-1. **Determinare tempo ed età.** Ricavare la fase giorno/notte, i giorni di vita e i cooldown dal contatore dei passi e dai tempi di nascita. Aggiornare il teschio dei conigli entrati nel giorno 6.
-2. **Applicare vecchiaia e ricrescita.** Rimuovere chi ha raggiunto 56 passi di vita. Se inizia un nuovo giorno del mondo, ripristinare fino a 15 celle di terra casuali.
+1. **Determinare tempo ed età.** Ricavare la fase giorno/notte e i giorni di vita dal contatore dei passi e dai tempi di nascita.
+2. **Applicare mortalità e ricrescita.** Effettuare il sorteggio per malattia o vecchiaia al primo passo attivo e all'inizio di ogni giorno di vita successivo. Se inizia un nuovo giorno del mondo, applicare la ricrescita dell'erba.
 3. **Preparare i conigli attivi.** Considerare i conigli vivi presenti prima delle nuove nascite. Di giorno, ordinarli casualmente per la scansione delle azioni.
 4. **Eseguire le azioni diurne.** Per ogni coniglio scegliere pasto o movimento secondo le regole. Aggiornare subito terreno e occupazione. Raccogliere i conigli senza movimento possibile nella seconda lista.
 5. **Ricontrollare i bloccati.** Scorrere una sola volta la seconda lista. Di notte saltare entrambe le scansioni: i conigli dormono.
-6. **Consumare la fame.** Sottrarre 10 punti una sola volta a ogni coniglio attivo e rimuovere chi raggiunge zero.
-7. **Verificare le nascite.** Controllare i sopravvissuti, anche di notte. Per ogni nascita occupare subito la cella del figlio, aggiornare pasti e cooldown e sottrarre il costo al genitore; rimuovere il genitore se muore. I figli non entrano nell'insieme attivo di questo passo.
+6. **Verificare le nascite.** Controllare i conigli in età riproduttiva che hanno almeno 90 punti di cibo dopo il pasto del passo corrente. Se la nascita è possibile, occupare la cella del cucciolo, togliere 40 punti al genitore e bloccarne il movimento fino all'alba.
+7. **Consumare il cibo.** Scalare 5 punti con meteo normale a ogni coniglio già attivo. Rimuovere chi ha iniziato il passo con 0 punti di cibo e non ha mangiato. I cuccioli appena nati iniziano a consumare cibo dal passo successivo.
 8. **Mostrare il risultato.** Aggiornare mappa, popolazione, risorse e indicatori. Se la popolazione è zero, terminare la partita; altrimenti passare al passo successivo.
 
-Il secondo tentativo di movimento avviene prima delle morti per fame e delle nascite. Una cella liberata dalla morte per fame in quella fase non concede un ulteriore tentativo ai conigli bloccati, ma può ospitare una nascita successiva.
+Una cella liberata da una morte per fame torna disponibile per il movimento e le nascite dal passo successivo.
 
 ## 11. Architettura proposta
 
@@ -198,9 +188,9 @@ Il secondo tentativo di movimento avviene prima delle morti per fame e delle nas
 
 **Motore della simulazione.** Esegue le fasi del game loop e gestisce separatamente la lista principale, la lista dei bloccati e i nuovi nati. Non dipende dall'interfaccia grafica né da un modello linguistico.
 
-**Casualità riproducibile.** Un seed controlla posizioni iniziali, ordine di elaborazione, direzioni, distanze, scelte a fame piena e ricrescita. A parità di configurazione, seed e interventi esterni, la sequenza degli eventi deve essere ripetibile.
+**Casualità riproducibile.** Un seed controlla posizioni iniziali, ordine di elaborazione, direzioni, distanze, scelte dei conigli sazi, celle dei cuccioli, mortalità giornaliera e ricrescita. A parità di configurazione, seed e interventi esterni, la sequenza degli eventi deve essere ripetibile.
 
-**Interfaccia.** Mostra terreno, conigli, teschi, giorno/notte e popolazione. La rappresentazione deve consentire di osservare fame ed età e di capire quando il gioco termina. I controlli grafici specifici saranno scelti durante l'implementazione.
+**Interfaccia.** Mostra terreno, conigli, teschi, giorno/notte e popolazione. La barra del coniglio selezionato mostra i punti di cibo. Il pannello mostra anche l'età e segnala la fine della partita.
 
 **Registrazione degli eventi.** Per verificare il motore è utile registrare pasti, spostamenti, nascite e morti con passo e identificativo del coniglio. Queste informazioni consentono di spiegare l'evoluzione della popolazione senza coinvolgere l'LLM.
 
@@ -211,7 +201,7 @@ La costruzione proposta procede dal motore all'interfaccia:
 1. Creare la matrice iniziale e i cinque conigli rispettando occupazione e distanze.
 2. Implementare tempo globale, età individuale e alternanza giorno/notte.
 3. Aggiungere alimentazione, movimento con rotazione oraria e seconda lista dei bloccati.
-4. Integrare ricrescita, riproduzione, cooldown e cause di morte nell'ordine concordato.
+4. Integrare ricrescita, riproduzione e cause di morte nell'ordine concordato.
 5. Collegare visualizzazione, teschio e fine partita con riavvio.
 6. Osservare esecuzioni ripetibili e verificare i casi limite prima di collegare gli strumenti al motore. L'interprete dei comandi e la sua valutazione procedono intanto in parallelo (sezione 13).
 
@@ -219,12 +209,12 @@ Le verifiche del motore devono includere i seguenti comportamenti:
 
 - Mai due conigli nella stessa cella e mai un movimento attraverso acqua o altri conigli.
 - Nessun pasto in passi consecutivi e nessun movimento o pasto notturno.
-- Fame consumata una sola volta per passo, anche per chi viene ricontrollato.
+- Cibo consumato una sola volta per passo, anche per chi viene ricontrollato, con un passo di margine quando la riserva arriva a 0.
 - Un coniglio inizialmente bloccato può usare uno spazio liberato nella prima scansione; dopo la seconda non ci sono altri tentativi.
-- Passaggi di età corretti a 16, 40 e 56 passi vissuti: inizio della riproduzione, fine della riproduzione con comparsa del teschio, morte per vecchiaia.
-- Nascite notturne, cooldown di 16 passi, azzeramento dei pasti e nascita rimandata senza costi quando manca spazio.
-- Figlio vivo anche quando il genitore muore per il costo della nascita; nessuna azione o consumo ordinario del figlio nel passo di nascita.
-- Ricrescita senza duplicati e senza sostituire l'acqua; annegamento se una cella occupata diventa acqua.
+- Riproduzione disponibile dal passo di vita 16 al 55. Un solo sorteggio di mortalità per giorno di vita, con passaggio da malattia a vecchiaia e teschio dal giorno 15.
+- Nascita dopo un singolo pasto che lascia almeno 90 punti di cibo al genitore, con una cella libera. La nascita costa 40 punti e blocca il movimento del genitore fino all'alba successiva.
+- Cucciolo sazio e attivo dal passo successivo alla nascita.
+- Ricrescita di massimo 5 celle al giorno. L'acqua resta esclusa e il coniglio annega se la sua cella diventa acqua.
 - Arresto all'estinzione e ripetibilità con lo stesso seed.
 
 Un rischio di bilanciamento è l'estinzione rapida o la crescita eccessiva. Prima di cambiare i valori concordati, si osservano popolazione, risorse, nascite e cause di morte su più esecuzioni. Eventuali modifiche delle regole richiedono una decisione esplicita.
@@ -251,14 +241,14 @@ Le regioni sostituiscono, per questa versione, la proposta di indicare quantità
 
 Ogni regione ha il suo meteo, che all'inizio è normale. Il meteo resta finché il giocatore non lo cambia: «torna il bel tempo» equivale a `normale`.
 
-Il meteo moltiplica la ricrescita giornaliera dell'erba nella regione (sezione 3: fino a 15 celle al giorno). Alla regione spetta una quota delle 15 celle proporzionale alla sua parte di mappa; il moltiplicatore si applica a quella quota.
+Il meteo moltiplica la ricrescita giornaliera dell'erba nella regione. Alla regione spetta una quota proporzionale alla sua parte di mappa, calcolata sul limite di 5 celle al giorno della sezione 3.
 
 | Evento | Ricrescita dell'erba | Effetto sui conigli |
 |---|---|---|
 | normale | × 1 | nessuno |
 | pioggia | × 2 | nessuno |
 | siccita | × 0,3 | nessuno |
-| inverno | × 0 (l'erba non ricresce) | nel consumo della fame (sezione 6) si perdono 15 punti invece di 10 |
+| inverno | × 0 (l'erba non ricresce) | si consumano 15 punti di cibo per passo (5 con meteo normale, sezione 6) |
 
 ### 13.3 Effetti delle catastrofi
 
@@ -304,12 +294,10 @@ Le regole principali del game loop sono definite. Prima o durante l'implementazi
 - Velocità dei passi, controlli dell'interfaccia e come si scrive il comando dentro la finestra pygame. Il gioco è in Python con pygame.
 - Suddivisione delle regioni sulla matrice 128 × 128. **Proposta in `azioni.py`, da confermare:** il centro è il quadrato del terzo centrale (righe e colonne 42-85); il resto si divide lungo le diagonali, e ogni cella va al bordo più vicino. Ogni cella sta in una sola regione: nord e sud 3.654 celle, ovest ed est 3.570, centro 1.936.
 - Quantità di celle riportate a erba da `ripristina_erba`. **Proposta in `azioni.py`, da confermare:** tutte le celle di terra della regione.
-- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo. **Proposta in `azioni.py`, da confermare:** si arrotonda il totale e lo si divide con il metodo dei resti più grandi, con i pareggi decisi dal seed. Con tutto il meteo normale il totale resta esattamente 15; in media nord e sud ricevono 3,5 celle al giorno, ovest ed est 3,0, il centro 2,0.
-- Collegamento di `azioni.py` al motore: `esegui(mondo, chiamata)` per i comandi, `ricrescita_del_giorno(mondo)` al posto della ricrescita di 15 celle su tutta la mappa, `consumo_fame(mondo, coniglio)` al posto dei 10 punti fissi. L'interfaccia richiesta (terreno, conigli con riga e colonna, meteo, rng) è descritta in testa al file.
+- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo. **Proposta in `azioni.py`, da confermare:** si arrotonda il totale e lo si divide con il metodo dei resti più grandi, con i pareggi decisi dal seed. Al collegamento con il motore, il prototipo dovrà usare il limite base di 5 celle al giorno.
+- Il collegamento di `azioni.py` al motore prevede `esegui(mondo, chiamata)` per i comandi, `ricrescita_del_giorno(mondo)` per la ricrescita per regione e `consumo_fame(mondo, coniglio)` per l'aumento della fame in base al meteo. L'interfaccia richiesta (terreno, conigli con riga e colonna, meteo, rng) è descritta in testa al file.
 - Origine e orientamento delle coordinate della matrice.
 - Probabilità esatta di scegliere 1 o 2 tile nei giorni 3–5; la scelta casuale è confermata, ma non è stata assegnata esplicitamente una distribuzione.
-- Scelta della cella del neonato quando più celle adiacenti sono disponibili e uso di adiacenza soltanto ortogonale o anche diagonale.
-- Ordine di verifica delle nascite quando più genitori competono per lo stesso spazio libero.
 - Riutilizzo o nuova estrazione di direzione e distanza nel secondo controllo dei conigli bloccati.
 - Al riavvio, riutilizzo del seed oppure generazione di una nuova disposizione iniziale.
 

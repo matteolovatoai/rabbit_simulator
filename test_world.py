@@ -2,6 +2,8 @@ import unittest
 from itertools import combinations
 from unittest.mock import patch
 
+from azioni import esegui
+from baseline import interpreta
 from world import DeathCause, Terrain, World, calendar_time
 
 
@@ -11,12 +13,12 @@ class WorldTests(unittest.TestCase):
         self.assertEqual((world.width, world.height, len(world.rabbits)), (128, 128, 5))
         self.assertTrue(all(tile is Terrain.TALL_GRASS for row in world.tiles for tile in row))
         for rabbit in world.rabbits:
-            self.assertEqual((rabbit.born_at, rabbit.food, rabbit.meals, rabbit.last_birth),
-                             (0, 100, 0, None))
+            self.assertEqual((rabbit.born_at, rabbit.hunger, rabbit.meals, rabbit.last_meal),
+                             (0, 0, 0, None))
         for first, second in combinations(world.rabbits, 2):
             self.assertGreaterEqual(abs(first.x - second.x) + abs(first.y - second.y), 10)
 
-    def test_calendar_and_exact_old_age_at_each_birth_phase(self):
+    def test_mortality_rolls_once_per_individual_day_even_after_reaching_the_cap(self):
         self.assertEqual([calendar_time(t) for t in range(8)],
                          [(1, tick) for tick in range(8)])
         for born_at in range(8, 16):
@@ -26,37 +28,84 @@ class WorldTests(unittest.TestCase):
                 self.assertEqual(world.daylight, born_at % 8 < 5)
                 rabbit = world.new_rabbit(3, 3)
                 world.rabbits = [rabbit]
-                for age in range(1, 56):
-                    rabbit.food = 100
-                    rabbit.meals = 0
-                    world.step()
-                    self.assertIn(rabbit, world.rabbits)
-                    self.assertEqual(rabbit.life_day(world.tick), age // 8 + 1)
-                self.assertEqual(rabbit.age(world.tick), 55)
-                with patch.object(world, "daytime_actions", wraps=world.daytime_actions) as actions:
-                    world.step()
-                    if world.daylight:
-                        self.assertEqual(actions.call_args.args[0], [])
-                self.assertTrue(world.finished)
-                self.assertEqual(world.deaths[DeathCause.OLD_AGE], 1)
+                with (
+                    patch.object(world, "daytime_actions"),
+                    patch.object(world.rng, "random", return_value=0.99) as roll,
+                ):
+                    for age in range(1, 273):
+                        rabbit.food = 100
+                        world.step()
+                        self.assertIn(rabbit, world.rabbits)
+                        self.assertEqual(rabbit.life_day(world.tick), age // 8 + 1)
+                        self.assertEqual(roll.call_count, age // 8 + 1)
+                self.assertEqual(world.deaths[DeathCause.OLD_AGE], 0)
                 birth_day, birth_tick = calendar_time(born_at)
-                self.assertEqual(calendar_time(world.tick), (birth_day + 7, birth_tick))
-                world.step()
-                self.assertEqual(world.tick, born_at + 56)
+                self.assertEqual(calendar_time(world.tick), (birth_day + 34, birth_tick))
+
+    def test_daily_risk_and_transition_from_illness_to_old_age(self):
+        for day, risk, cause in (
+            (1, 0, DeathCause.ILLNESS),
+            (2, 2, DeathCause.ILLNESS),
+            (14, 26, DeathCause.ILLNESS),
+            (15, 28, DeathCause.OLD_AGE),
+            (16, 32, DeathCause.OLD_AGE),
+            (32, 96, DeathCause.OLD_AGE),
+            (33, 99, DeathCause.OLD_AGE),
+            (34, 99, DeathCause.OLD_AGE),
+        ):
+            for roll in (risk - 1, risk) if risk else (0,):
+                world = World()
+                rabbit = world.new_rabbit(3, 3)
+                world.rabbits = [rabbit]
+                world.tick = max(0, (day - 1) * 8 - 1)
+                dies = roll < risk
+                with (
+                    self.subTest(day=day, roll=roll),
+                    patch.object(world.rng, "random", return_value=roll / 100),
+                    patch.object(world, "daytime_actions") as actions,
+                ):
+                    world.step()
+                    self.assertEqual(world.finished, dies)
+                    self.assertEqual(world.deaths[cause], int(dies))
+                    self.assertEqual(actions.call_args.args[0], [] if dies else [rabbit])
+
+    def test_newborn_has_zero_risk_at_first_check_and_can_die_on_day_two(self):
+        world, parent = self.rabbit_at_next_age(age=16)
+        parent.food = 60
+        with patch.object(world.rng, "random", return_value=0.99):
+            world.step()
+        self.assertEqual(world.births, 1)
+        _, child = world.rabbits
+        self.assertEqual(child.born_at, world.tick)
+        with (
+            patch.object(world.rng, "random", return_value=0.0) as roll,
+            patch.object(world, "daytime_actions"),
+        ):
+            world.step()
+        roll.assert_called_once_with()
+        self.assertIn(child, world.rabbits)
+        self.assertEqual(world.deaths[DeathCause.ILLNESS], 0)
+
+        world.rabbits = [child]
+        world.tick = child.born_at + 7
+        with patch.object(world.rng, "random", return_value=0.0):
+            world.step()
+        self.assertTrue(world.finished)
+        self.assertEqual(world.deaths[DeathCause.ILLNESS], 1)
 
     def test_one_retry_uses_space_freed_by_first_scan(self):
         world, rabbits = self.corridor(2)
         with patch.object(world.rng, "shuffle"), patch.object(world.rng, "randrange", return_value=1):
             world.step()
         self.assertEqual([rabbit.position for rabbit in rabbits], [(2, 1), (3, 1)])
-        self.assertEqual([rabbit.food for rabbit in rabbits], [90, 90])
+        self.assertEqual([rabbit.food for rabbit in rabbits], [95, 95])
 
     def test_no_third_scan_when_space_opens_in_second(self):
         world, rabbits = self.corridor(3)
         with patch.object(world.rng, "shuffle"), patch.object(world.rng, "randrange", return_value=1):
             world.step()
         self.assertEqual([rabbit.position for rabbit in rabbits], [(1, 1), (3, 1), (4, 1)])
-        self.assertEqual([rabbit.food for rabbit in rabbits], [90, 90, 90])
+        self.assertEqual([rabbit.food for rabbit in rabbits], [95, 95, 95])
 
     def test_two_tile_move_stops_at_first_cell(self):
         world, rabbits = self.corridor(1)
@@ -79,60 +128,96 @@ class WorldTests(unittest.TestCase):
         world.rabbits = [rabbit]
         rabbit.food = 10
         world.step()
-        self.assertEqual((rabbit.food, rabbit.meals, rabbit.last_meal), (30, 1, 1))
+        self.assertEqual((rabbit.food, rabbit.meals, rabbit.last_meal), (35, 1, 1))
         self.assertIs(world.tiles[1][1], Terrain.SHORT_GRASS)
         world.tiles[1][1] = Terrain.TALL_GRASS
         world.step()
-        self.assertEqual((rabbit.food, rabbit.meals, rabbit.last_meal), (20, 1, 1))
+        self.assertEqual((rabbit.food, rabbit.meals, rabbit.last_meal), (30, 1, 1))
         world.tick = 4
         position = rabbit.position
         world.step()
-        self.assertEqual((rabbit.position, rabbit.food, rabbit.last_meal), (position, 10, 1))
+        self.assertEqual((rabbit.position, rabbit.food, rabbit.last_meal), (position, 25, 1))
         self.assertIs(world.tiles[rabbit.y][rabbit.x], Terrain.TALL_GRASS)
 
-    def test_full_food_decides_before_the_ten_point_cost(self):
+    def test_full_food_decides_before_the_five_point_cost(self):
         for roll, expected_meals in [(0.25, 1), (0.75, 0)]:
             world = World()
             rabbit = world.new_rabbit(2, 2)
             world.rabbits = [rabbit]
             with patch.object(world.rng, "random", return_value=roll):
                 world.step()
-            self.assertEqual((rabbit.food, rabbit.meals), (90, expected_meals))
+            self.assertEqual((rabbit.food, rabbit.meals), (95, expected_meals))
 
-    def test_night_birth_and_cost_can_kill_only_parent(self):
-        world, parent = self.night_parent()
-        parent.food = 55
-        world.step()
-        self.assertEqual((world.tick, world.births, world.deaths[DeathCause.HUNGER]),
-                         (21, 1, 1))
-        child, = world.rabbits
-        self.assertEqual((child.born_at, child.food, child.meals, child.last_birth),
-                         (21, 100, 0, None))
-        self.assertEqual(abs(child.x - parent.x) + abs(child.y - parent.y), 1)
-        self.assertEqual((parent.meals, parent.last_birth, parent.food), (0, 21, 0))
-        world.step()
-        self.assertEqual((child.age(world.tick), child.food), (1, 90))
+    def test_birth_requires_fertile_age_and_at_least_ninety_food_after_meal(self):
+        for age, food, births, remaining_food in (
+            (15, 60, 0, 85),
+            (16, 59, 0, 84),
+            (16, 60, 1, 45),
+            (40, 65, 1, 50),
+            (55, 95, 1, 55),
+            (56, 60, 0, 85),
+        ):
+            with self.subTest(age=age, food=food):
+                world, parent = self.rabbit_at_next_age(age)
+                parent.food = food
+                with patch.object(world.rng, "random", return_value=0.99):
+                    world.step()
+                self.assertEqual(world.births, births)
+                self.assertEqual((parent.food, parent.meals), (remaining_food, 1))
+                if births:
+                    _, child = world.rabbits
+                    self.assertEqual((child.born_at, child.food, child.meals),
+                                     (world.tick, 100, 0))
+                    self.assertEqual(abs(child.x - parent.x) + abs(child.y - parent.y), 1)
 
-    def test_cooldown_ends_at_exactly_sixteen_ticks(self):
-        world, parent = self.night_parent()
-        parent.last_birth = 6
+    def test_full_rabbit_cannot_reproduce_without_eating_this_tick(self):
+        world, parent = self.rabbit_at_next_age(age=16)
+        parent.food = 95
+        world.tiles[parent.y][parent.x] = Terrain.SHORT_GRASS
         world.step()
-        self.assertEqual((world.births, parent.meals, parent.last_birth), (0, 2, 6))
-        world.step()
-        self.assertEqual((world.births, parent.meals, parent.last_birth, parent.food),
-                         (1, 0, 22, 30))
+        self.assertEqual((world.births, parent.food, parent.meals), (0, 90, 0))
 
-    def test_birth_without_space_is_deferred_and_age_checked_again(self):
-        world, parent = self.night_parent()
-        parent.born_at = -18  # Al tick 21 avrà 39 tick di vita.
+    def test_parent_can_eat_but_cannot_move_until_next_dawn(self):
+        world, parent = self.rabbit_at_next_age(age=16)
+        parent.food = 60
+        position = parent.position
+        world.step()
+        self.assertEqual(world.births, 1)
+
+        world.tiles[parent.y][parent.x] = Terrain.TALL_GRASS
+        world.step()
+        self.assertEqual((parent.position, parent.meals), (position, 1))
+        world.step()
+        self.assertEqual((parent.position, parent.meals), (position, 2))
+
+        while world.tick < 23:
+            world.step()
+        with patch.object(world, "regrow_grass"):
+            world.step()
+        self.assertNotEqual(parent.position, position)
+
+    def test_maximum_hunger_leaves_one_tick_to_eat(self):
+        world, rabbit = self.rabbit_at_next_age(age=16, tick=19)
+        rabbit.food = 5
+        rabbit.last_meal = 19
+        world.step()
+        self.assertEqual((rabbit.hunger, world.births), (100, 0))
+        self.assertIn(rabbit, world.rabbits)
+        world.step()  # È notte.
+        self.assertTrue(world.finished)
+        self.assertEqual(world.deaths[DeathCause.HUNGER], 1)
+
+    def test_meal_without_space_does_not_leave_a_pending_birth(self):
+        world, parent = self.rabbit_at_next_age(age=16)
+        parent.food = 60
         for x, y in [(2, 3), (3, 2), (4, 3), (3, 4)]:
             world.set_water(x, y)
         world.step()
-        self.assertEqual((world.births, parent.food, parent.meals, parent.last_birth),
-                         (0, 90, 2, None))
+        self.assertEqual((world.births, parent.food, parent.meals), (0, 85, 1))
         world.tiles[3][4] = Terrain.SHORT_GRASS
         world.step()
-        self.assertEqual((world.births, parent.food, parent.life_day(world.tick)), (0, 80, 6))
+        self.assertEqual((world.births, parent.food, parent.meals), (0, 80, 1))
+        self.assertEqual(parent.position, (4, 3))
 
     def test_dawn_regrowth_and_drowning(self):
         world = World()
@@ -144,11 +229,67 @@ class WorldTests(unittest.TestCase):
             world.tiles[0][x] = Terrain.SHORT_GRASS
         world.set_water(20, 0)
         world.step()
-        self.assertEqual(world.tiles[0].count(Terrain.SHORT_GRASS), 5)
+        self.assertEqual(world.tiles[0].count(Terrain.SHORT_GRASS), 15)
         self.assertIs(world.tiles[0][20], Terrain.WATER)
         world.set_water(*rabbit.position)
         self.assertTrue(world.finished)
         self.assertEqual(world.deaths[DeathCause.DROWNING], 1)
+
+    def test_baseline_burns_and_restores_grass_in_the_requested_region(self):
+        world = World()
+        world.set_water(63, 0)
+        version = world.terrain_version
+
+        incendio, = interpreta("Brucia l'erba a nord")
+        self.assertTrue(esegui(world, incendio)["eseguita"])
+        self.assertIs(world.tiles[0][64], Terrain.SHORT_GRASS)
+        self.assertIs(world.tiles[-1][64], Terrain.TALL_GRASS)
+        self.assertEqual(world.terrain_version, version + 1)
+
+        ripristino, = interpreta("Ripristina l'erba a nord")
+        self.assertTrue(esegui(world, ripristino)["eseguita"])
+        self.assertIs(world.tiles[0][64], Terrain.TALL_GRASS)
+        self.assertIs(world.tiles[0][63], Terrain.WATER)
+        self.assertEqual(world.terrain_version, version + 2)
+
+    def test_baseline_weather_changes_regrowth_and_winter_hunger(self):
+        world = World()
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        pioggia, = interpreta("Fai piovere ovunque")
+        self.assertTrue(esegui(world, pioggia)["eseguita"])
+        world.regrow_grass()
+        self.assertEqual(sum(row.count(Terrain.TALL_GRASS) for row in world.tiles), 10)
+
+        inverno, = interpreta("Porta l'inverno a nord")
+        self.assertTrue(esegui(world, inverno)["eseguita"])
+        self.assertEqual((world.meteo["nord"], world.meteo["sud"]), ("inverno", "pioggia"))
+        north = world.new_rabbit(64, 0)
+        south = world.new_rabbit(64, world.height - 1)
+        world.rabbits = [north, south]
+        world.tick = 4
+        world.step()
+        self.assertEqual((north.hunger, south.hunger), (15, 5))
+
+    def test_baseline_epidemic_removes_and_counts_only_rabbits_in_region(self):
+        world = World()
+        north = world.new_rabbit(64, 0)
+        south = world.new_rabbit(64, world.height - 1)
+        world.rabbits = [north, south]
+        epidemia, = interpreta("Scatena un'epidemia a nord")
+        with patch.object(world.rng, "random", return_value=0.0):
+            result = esegui(world, epidemia)
+        self.assertTrue(result["eseguita"])
+        self.assertEqual(result["morti"], [north])
+        self.assertEqual(world.rabbits, [south])
+        self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 1)
+
+    def test_invalid_tool_arguments_leave_world_unchanged(self):
+        world = World()
+        weather_before = world.meteo.copy()
+        result = esegui(world, {"tool": "cambia_meteo",
+                                "args": {"evento": "pioggia", "regione": "luna"}})
+        self.assertFalse(result["eseguita"])
+        self.assertEqual(world.meteo, weather_before)
 
     def test_reproducible_runs_and_unique_occupation(self):
         for seed in (1, 42, 123):
@@ -174,13 +315,12 @@ class WorldTests(unittest.TestCase):
         return world, rabbits
 
     @staticmethod
-    def night_parent():
+    def rabbit_at_next_age(age, tick=17):
         world = World()
-        world.tick = 5
+        world.tick = tick + 1 - age
         parent = world.new_rabbit(3, 3)
-        parent.meals = 2
         world.rabbits = [parent]
-        world.tick = 20
+        world.tick = tick
         return world, parent
 
 

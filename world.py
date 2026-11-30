@@ -1,20 +1,29 @@
 import logging
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from random import Random
 
 
 TICKS_PER_DAY = 8
 DAYLIGHT_TICKS = 5
 MATURE_AGE = 2 * TICKS_PER_DAY
-OLD_AGE = 5 * TICKS_PER_DAY
-LIFESPAN = 7 * TICKS_PER_DAY
-BIRTH_COOLDOWN = 2 * TICKS_PER_DAY
+END_OF_LONG_MOVES = 5 * TICKS_PER_DAY
+REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
+OLD_AGE_DAY = 15
 MAP_SIZE = 128
 INITIAL_RABBITS = 5
 INITIAL_DISTANCE = 10
-GRASS_REGROWTH = 15
+GRASS_REGROWTH = 5
+REGIONS = ("nord", "sud", "ovest", "est", "centro")
+GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
+HUNGER_PER_TICK = 5
+WINTER_HUNGER_PER_TICK = 15
+FOOD_PER_MEAL = 30
+BIRTH_MIN_FOOD = 90
+BIRTH_FOOD_COST = 40
 
 DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 logger = logging.getLogger(__name__)
@@ -25,6 +34,47 @@ def calendar_time(tick: int) -> tuple[int, int]:
     return day + 1, tick_of_day
 
 
+def daily_mortality_risk(life_day: int) -> int:
+    days_at_lower_rate = min(life_day, OLD_AGE_DAY) - 1
+    days_at_higher_rate = max(0, life_day - OLD_AGE_DAY)
+    return min(99, 2 * days_at_lower_rate + 4 * days_at_higher_rate)
+
+
+def regione_di(riga: int, colonna: int, lato: int) -> str:
+    """Il terzo centrale è il centro. Altrove prevale il bordo più vicino."""
+    terzo = lato // 3
+    if terzo <= riga < lato - terzo and terzo <= colonna < lato - terzo:
+        return "centro"
+    distanze = (riga, lato - 1 - riga, colonna, lato - 1 - colonna)
+    return min(zip(distanze, REGIONS), key=lambda coppia: coppia[0])[1]
+
+
+@lru_cache(maxsize=4)
+def celle_per_regione(lato: int) -> dict[str, list[tuple[int, int]]]:
+    celle = {regione: [] for regione in REGIONS}
+    for riga in range(lato):
+        for colonna in range(lato):
+            celle[regione_di(riga, colonna, lato)].append((riga, colonna))
+    return celle
+
+
+def quote_di_ricrescita(meteo: dict[str, str], lato: int, rng: Random) -> dict[str, int]:
+    """Distribuisce la ricrescita proporzionalmente all'area e al meteo."""
+    celle = celle_per_regione(lato)
+    quote = {
+        regione: GRASS_REGROWTH * len(celle[regione]) / (lato * lato)
+        * GRASS_WEATHER_MULTIPLIER[meteo[regione]]
+        for regione in REGIONS
+    }
+    intere = {regione: math.floor(quota) for regione, quota in quote.items()}
+    da_dare = round(sum(quote.values())) - sum(intere.values())
+    spareggio = {regione: rng.random() for regione in REGIONS}
+    ordine = sorted(REGIONS, key=lambda r: (quote[r] - intere[r], spareggio[r]), reverse=True)
+    for regione in ordine[:da_dare]:
+        intere[regione] += 1
+    return intere
+
+
 class Terrain(Enum):
     SHORT_GRASS = "erba bassa"
     TALL_GRASS = "erba alta"
@@ -33,8 +83,10 @@ class Terrain(Enum):
 
 class DeathCause(Enum):
     HUNGER = "fame"
+    ILLNESS = "malattia"
     OLD_AGE = "vecchiaia"
     DROWNING = "annegamento"
+    EPIDEMIC = "epidemia"
 
 
 @dataclass
@@ -46,11 +98,15 @@ class Rabbit:
     food: int = 100
     meals: int = 0
     last_meal: int | None = None
-    last_birth: int | None = None
+    movement_blocked_until: int = 0
 
     @property
     def position(self) -> tuple[int, int]:
         return self.x, self.y
+
+    @property
+    def hunger(self) -> int:
+        return 100 - self.food
 
     def age(self, tick: int) -> int:
         return tick - self.born_at
@@ -71,6 +127,7 @@ class World:
     births: int = field(init=False, default=0)
     deaths: Counter[DeathCause] = field(init=False, default_factory=Counter)
     terrain_version: int = field(init=False, default=0)
+    meteo: dict[str, str] = field(init=False, default_factory=lambda: dict.fromkeys(REGIONS, "normale"))
     next_id: int = field(init=False, default=1, repr=False)
 
     def __post_init__(self):
@@ -121,14 +178,33 @@ class World:
         self.deaths[cause] += 1
         logger.info("tick %d · coniglio %d · morte per %s", self.tick, rabbit.id, cause.value)
 
+    def daily_death_cause(self, rabbit: Rabbit) -> DeathCause | None:
+        age = rabbit.age(self.tick)
+        if age != 1 and (age < TICKS_PER_DAY or age % TICKS_PER_DAY != 0):
+            return None
+        life_day = rabbit.life_day(self.tick)
+        if self.rng.random() >= daily_mortality_risk(life_day) / 100:
+            return None
+        return DeathCause.OLD_AGE if life_day >= OLD_AGE_DAY else DeathCause.ILLNESS
+
     def regrow_grass(self):
-        short_grass = [
-            (x, y) for y, row in enumerate(self.tiles) for x, tile in enumerate(row)
-            if tile is Terrain.SHORT_GRASS
-        ]
-        for x, y in self.rng.sample(short_grass, min(GRASS_REGROWTH, len(short_grass))):
+        if all(evento == "normale" for evento in self.meteo.values()):
+            short_grass = [
+                (y, x) for y, row in enumerate(self.tiles) for x, tile in enumerate(row)
+                if tile is Terrain.SHORT_GRASS
+            ]
+            patches = self.rng.sample(short_grass, min(GRASS_REGROWTH, len(short_grass)))
+        else:
+            regions = celle_per_regione(self.width)
+            patches = []
+            for region, quota in quote_di_ricrescita(self.meteo, self.width, self.rng).items():
+                if quota:
+                    short_grass = [(y, x) for y, x in regions[region]
+                                   if self.tiles[y][x] is Terrain.SHORT_GRASS]
+                    patches.extend(self.rng.sample(short_grass, min(quota, len(short_grass))))
+        for y, x in patches:
             self.tiles[y][x] = Terrain.TALL_GRASS
-        if short_grass:
+        if patches:
             self.terrain_version += 1
 
     def is_free(self, x: int, y: int, occupied: set[tuple[int, int]]) -> bool:
@@ -167,49 +243,38 @@ class World:
             if can_eat and (rabbit.food < 100 or self.rng.random() < 0.5):
                 self.tiles[rabbit.y][rabbit.x] = Terrain.SHORT_GRASS
                 self.terrain_version += 1
-                rabbit.food = min(100, rabbit.food + 30)
+                rabbit.food = min(100, rabbit.food + FOOD_PER_MEAL)
                 rabbit.meals += 1
                 rabbit.last_meal = self.tick
                 logger.info("tick %d · coniglio %d · pasto %s", self.tick, rabbit.id,
                             rabbit.position)
                 continue
+            if self.tick < rabbit.movement_blocked_until:
+                continue
             direction = self.rng.randrange(len(DIRECTIONS))
             age = rabbit.age(self.tick)
-            distance = self.rng.randint(1, 2) if MATURE_AGE <= age < OLD_AGE else 1
+            distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
             if not self.try_move(rabbit, occupied, direction, distance):
                 blocked.append((rabbit, direction, distance))
 
         for rabbit, direction, distance in blocked:
             self.try_move(rabbit, occupied, direction, distance)
 
-    def reproduce(self, active: list[Rabbit], occupied: set[tuple[int, int]]) -> list[Rabbit]:
+    def reproduce(self, parents: list[Rabbit], occupied: set[tuple[int, int]]) -> list[Rabbit]:
         newborns = []
-        survivors = []
-        for rabbit in sorted(active, key=lambda animal: animal.id):
-            age = rabbit.age(self.tick)
-            if (
-                MATURE_AGE <= age < OLD_AGE
-                and rabbit.meals >= 2
-                and (rabbit.last_birth is None or self.tick - rabbit.last_birth >= BIRTH_COOLDOWN)
-            ):
-                spaces = [(rabbit.x + dx, rabbit.y + dy) for dx, dy in DIRECTIONS]
-                free = [(x, y) for x, y in spaces if self.is_free(x, y, occupied)]
-                if free:
-                    child = self.new_rabbit(*self.rng.choice(free))
-                    newborns.append(child)
-                    occupied.add(child.position)
-                    rabbit.meals = 0
-                    rabbit.last_birth = self.tick
-                    rabbit.food = max(0, rabbit.food - 50)
-                    logger.info("tick %d · coniglio %d · nascita del coniglio %d in %s",
-                                self.tick, rabbit.id, child.id, child.position)
-                    if rabbit.food == 0:
-                        occupied.remove(rabbit.position)
-                        self.record_death(rabbit, DeathCause.HUNGER)
-                        continue
-            survivors.append(rabbit)
+        for rabbit in sorted(parents, key=lambda animal: animal.id):
+            spaces = [(rabbit.x + dx, rabbit.y + dy) for dx, dy in DIRECTIONS]
+            free = [(x, y) for x, y in spaces if self.is_free(x, y, occupied)]
+            if free:
+                child = self.new_rabbit(*self.rng.choice(free))
+                newborns.append(child)
+                occupied.add(child.position)
+                rabbit.food -= BIRTH_FOOD_COST
+                rabbit.movement_blocked_until = (self.tick // TICKS_PER_DAY + 1) * TICKS_PER_DAY
+                logger.info("tick %d · coniglio %d · nascita del coniglio %d in %s",
+                            self.tick, rabbit.id, child.id, child.position)
         self.births += len(newborns)
-        return survivors + newborns
+        return newborns
 
     def step(self):
         if self.finished:
@@ -220,23 +285,33 @@ class World:
         for rabbit in self.rabbits:
             if self.tiles[rabbit.y][rabbit.x] is Terrain.WATER:
                 self.record_death(rabbit, DeathCause.DROWNING)
-            elif rabbit.age(self.tick) >= LIFESPAN:
-                self.record_death(rabbit, DeathCause.OLD_AGE)
+            elif (cause := self.daily_death_cause(rabbit)) is not None:
+                self.record_death(rabbit, cause)
             else:
                 active.append(rabbit)
         if self.tick % TICKS_PER_DAY == 0:
             self.regrow_grass()
 
         occupied = {rabbit.position for rabbit in active}
+        starving = {rabbit.id for rabbit in active if rabbit.food == 0}
         if self.daylight:
             self.daytime_actions(active, occupied)
 
-        fed = []
+        parents = [
+            rabbit for rabbit in active
+            if rabbit.last_meal == self.tick
+            and rabbit.food >= BIRTH_MIN_FOOD
+            and MATURE_AGE <= rabbit.age(self.tick) < REPRODUCTION_END_AGE
+        ]
+        newborns = self.reproduce(parents, occupied)
+
+        survivors = []
         for rabbit in active:
-            rabbit.food = max(0, rabbit.food - 10)
-            if rabbit.food == 0:
-                occupied.remove(rabbit.position)
+            region = regione_di(rabbit.y, rabbit.x, self.width)
+            hunger = WINTER_HUNGER_PER_TICK if self.meteo[region] == "inverno" else HUNGER_PER_TICK
+            rabbit.food = max(0, rabbit.food - hunger)
+            if rabbit.food == 0 and rabbit.id in starving:
                 self.record_death(rabbit, DeathCause.HUNGER)
-            else:
-                fed.append(rabbit)
-        self.rabbits = self.reproduce(fed, occupied)
+                continue
+            survivors.append(rabbit)
+        self.rabbits = survivors + newborns

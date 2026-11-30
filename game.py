@@ -6,9 +6,11 @@ from secrets import randbits
 
 import pygame
 
+import azioni
+import baseline
 from world import (
-    DAYLIGHT_TICKS, LIFESPAN, MAP_SIZE, OLD_AGE, TICKS_PER_DAY,
-    DeathCause, Rabbit, Terrain, World, calendar_time,
+    DAYLIGHT_TICKS, MAP_SIZE, OLD_AGE_DAY, TICKS_PER_DAY,
+    DeathCause, Rabbit, Terrain, World, calendar_time, daily_mortality_risk,
 )
 
 
@@ -37,6 +39,8 @@ SLOW_TICK_MS = 5000
 SPEED_STEP_MS = 250
 SPEED_TRACK = pygame.Rect(CONTROLS_X + 7, 205, CONTROLS_WIDTH - 14, 6)
 SPEED_HITBOX = SPEED_TRACK.inflate(18, 24)
+COMMAND_BOX = pygame.Rect(CONTROLS_X, 771, CONTROLS_WIDTH, 31)
+COMMAND_LIMIT = 200
 FPS = 60
 BACKGROUND = "#151c25"
 PANEL = "#202b36"
@@ -66,6 +70,7 @@ class Game:
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
         self.slow_tick_ms = max(SLOW_TICK_MS, tick_ms)
+        self.command_focused = False
         self.reset()
 
     def reset(self):
@@ -75,6 +80,36 @@ class Game:
         self.paused = False
         self.elapsed_ms = 0
         self.selected_id: int | None = None
+        self.set_command_focus(False)
+        self.command_text = ""
+        self.command_status = ""
+        self.command_succeeded = False
+
+    def set_command_focus(self, focused: bool):
+        if focused == self.command_focused:
+            return
+        self.command_focused = focused
+        if focused:
+            pygame.key.start_text_input()
+        else:
+            pygame.key.stop_text_input()
+
+    def submit_command(self):
+        command = self.command_text.strip()
+        if not command:
+            return
+        self.command_text = ""
+        calls = baseline.interpreta(command)
+        if not calls:
+            self.command_status = "Comando non riconosciuto."
+            self.command_succeeded = False
+            return
+        result = azioni.esegui(self.world, calls[0])
+        self.command_status = result["messaggio"]
+        self.command_succeeded = result["eseguita"]
+        if self.world.finished:
+            self.paused = True
+            self.elapsed_ms = 0
 
     def control(self, key: int):
         if key == pygame.K_F5:
@@ -127,9 +162,23 @@ class Game:
             return False
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
+                if self.command_focused:
+                    self.set_command_focus(False)
+                    return True
                 return False
-            self.control(event.key)
+            if self.command_focused and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.submit_command()
+            elif self.command_focused and event.key == pygame.K_BACKSPACE:
+                self.command_text = self.command_text[:-1]
+            else:
+                self.control(event.key)
+        elif event.type == pygame.TEXTINPUT and self.command_focused:
+            typed = " ".join(event.text.splitlines())
+            self.command_text = (self.command_text + typed)[:COMMAND_LIMIT]
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            self.set_command_focus(COMMAND_BOX.collidepoint(event.pos))
+            if self.command_focused:
+                return True
             if SPEED_HITBOX.collidepoint(event.pos):
                 self.dragging_speed = True
                 self.set_speed_from_x(event.pos[0])
@@ -147,6 +196,7 @@ class Game:
             self.dragging_speed = False
         elif event.type == pygame.WINDOWFOCUSLOST:
             self.dragging_speed = False
+            self.set_command_focus(False)
         return True
 
     def update(self, elapsed_ms: int):
@@ -268,7 +318,7 @@ class View:
         if selected:
             pygame.draw.rect(self.screen, ACCENT, rect.inflate(6, 4), width=1, border_radius=4)
         self.screen.blit(self.rabbit_sprite, rect)
-        if rabbit.age(world.tick) >= OLD_AGE:
+        if rabbit.life_day(world.tick) >= OLD_AGE_DAY:
             skull = pygame.Rect(rect.centerx - 4, rect.top - 8, 9, 7)
             pygame.draw.ellipse(self.screen, RED, skull)
             pygame.draw.rect(self.screen, RED, (skull.x + 2, skull.y + 5, 5, 3))
@@ -301,9 +351,10 @@ class View:
             self.text(str(count), (x + 189, 350 + 24 * i))
 
         self.text("Morti", (x, 460), SUBTLE)
-        for i, cause in enumerate((DeathCause.HUNGER, DeathCause.OLD_AGE)):
-            self.text(cause.value.capitalize(), (x, 486 + 22 * i), TEXT, self.small)
-            self.text(str(world.deaths[cause]), (x + 189, 486 + 22 * i), TEXT, self.small)
+        for i, cause in enumerate((DeathCause.HUNGER, DeathCause.ILLNESS,
+                                   DeathCause.OLD_AGE, DeathCause.EPIDEMIC)):
+            self.text(cause.value.capitalize(), (x, 486 + 18 * i), TEXT, self.small)
+            self.text(str(world.deaths[cause]), (x + 189, 486 + 18 * i), TEXT, self.small)
 
         pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
@@ -311,21 +362,47 @@ class View:
             self.text("Seleziona un coniglio sulla mappa", (x, 582), SUBTLE, self.small)
         else:
             born_day, born_tick = calendar_time(rabbit.born_at)
-            end_day, end_tick = calendar_time(rabbit.born_at + LIFESPAN)
+            life_day = rabbit.life_day(world.tick)
+            next_check_day = life_day + (rabbit.age(world.tick) > 0)
+            next_risk = daily_mortality_risk(next_check_day)
             self.text(f"Coniglio {rabbit.id}  ·  ({rabbit.x}, {rabbit.y})", (x, 578), ACCENT)
-            self.text(f"Giorno di vita {rabbit.life_day(world.tick)}", (x, 605))
+            self.text(f"Giorno di vita {life_day}", (x, 605))
             self.text(f"Nascita  ·  Giorno {born_day}, tick {born_tick}", (x, 630), SUBTLE, self.small)
-            self.text(f"Vecchiaia  ·  Giorno {end_day}, tick {end_tick}", (x, 651), SUBTLE, self.small)
-            self.text(f"Fame {rabbit.food}/100  ·  Pasti {rabbit.meals}", (x, 679))
+            self.text(f"Rischio al giorno {next_check_day}  ·  {next_risk}%", (x, 651), SUBTLE, self.small)
+            self.text(f"Cibo {rabbit.food}/100  ·  Pasti {rabbit.meals}", (x, 679))
             pygame.draw.rect(self.screen, BACKGROUND, (x, 705, 252, 7), border_radius=3)
             pygame.draw.rect(self.screen, ACCENT, (x, 705, round(252 * rabbit.food / 100), 7),
                              border_radius=3)
-            if rabbit.age(world.tick) >= OLD_AGE:
-                self.text("Ultimi due giorni di vita", (x, 728), RED, self.small)
+            if life_day >= OLD_AGE_DAY:
+                self.text("Coniglio anziano", (x, 728), RED, self.small)
 
         if world.finished:
-            self.text("Partita finita", (x, 797), RED, self.title)
-            self.text("Premi F5 per ricominciare", (x, 834), TEXT)
+            self.text("Partita finita", (x, 843), RED, self.title)
+            self.text("Premi F5 per ricominciare", (x, 878), TEXT)
+
+    def draw_command(self, game: Game):
+        self.text("Comando", (COMMAND_BOX.x, 750), SUBTLE, self.small)
+        pygame.draw.rect(self.screen, CONTROL, COMMAND_BOX, border_radius=5)
+        border = ACCENT if game.command_focused else "#40515c"
+        pygame.draw.rect(self.screen, border, COMMAND_BOX, width=1, border_radius=5)
+
+        interior = COMMAND_BOX.inflate(-16, -4)
+        if game.command_text or game.command_focused:
+            label = self.small.render(game.command_text, True, TEXT)
+            text_x = min(interior.x, interior.right - 2 - label.get_width())
+            self.screen.set_clip(interior)
+            self.screen.blit(label, (text_x, COMMAND_BOX.centery - label.get_height() // 2))
+            if game.command_focused:
+                caret_x = text_x + label.get_width()
+                pygame.draw.line(self.screen, TEXT, (caret_x, COMMAND_BOX.top + 7),
+                                 (caret_x, COMMAND_BOX.bottom - 8))
+            self.screen.set_clip(None)
+        else:
+            self.text("Es. Fai piovere a nord", (interior.x, COMMAND_BOX.y + 7), SUBTLE, self.small)
+
+        status = game.command_status or "Invio per eseguire"
+        color = (ACCENT if game.command_succeeded else RED) if game.command_status else SUBTLE
+        self.text(status, (COMMAND_BOX.x, COMMAND_BOX.bottom + 8), color, self.small)
 
     def draw_speed(self, game: Game):
         self.text("Velocità", (CONTROLS_X, 171), TEXT, self.small)
@@ -371,6 +448,7 @@ class View:
         self.screen.set_clip(None)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
+        self.draw_command(game)
 
 
 def main():

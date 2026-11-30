@@ -4,7 +4,25 @@ Game loop Pygame di God Mode. Il gioco simula il ciclo giorno/notte, i movimenti
 
 ## Avvio
 
-Apri PowerShell nella cartella rabbit_simulator ed esegui:
+### Linux / macOS
+
+Apri un terminale nella cartella `rabbit_simulator` ed esegui:
+
+~~~bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python game.py
+~~~
+
+Se hai già creato l'ambiente virtuale, basta il solo comando di avvio:
+
+~~~bash
+.venv/bin/python game.py
+~~~
+
+### Windows
+
+Apri PowerShell nella cartella `rabbit_simulator` ed esegui:
 
 ~~~powershell
 python -m venv .venv
@@ -19,6 +37,14 @@ Questa versione del gioco riguarda solo la simulazione. Alberi, acqua, strumenti
 Usa la barra **Velocità** in alto per cambiare il ritmo durante la partita. Verso destra i tick scorrono più in fretta. La barra regola la durata da 5 a 0,25 secondi per tick.
 
 Per impostare la durata iniziale dal terminale, usa **--tick-seconds** seguito dal numero di secondi. Per esempio, per un tick ogni 1,5 secondi:
+
+Linux / macOS:
+
+~~~bash
+.venv/bin/python game.py --tick-seconds 1.5
+~~~
+
+Windows:
 
 ~~~powershell
 .\.venv\Scripts\python.exe game.py --tick-seconds 1.5
@@ -36,6 +62,14 @@ A ogni nuova partita viene estratto un seme, che cambia disposizione iniziale e 
 - La simulazione si ferma all'estinzione. Le 16.384 celle partono con erba alta (erba-alta.png). Quando un coniglio mangia, la cella passa a erba bassa (erba.png). A ogni nuova alba fino a 15 celle di erba bassa tornano alte. Lo sprite dei conigli è coniglio-trasparente.png.
 
 ## Test del motore
+
+Linux / macOS:
+
+~~~bash
+.venv/bin/python -m unittest -v
+~~~
+
+Windows:
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m unittest -v

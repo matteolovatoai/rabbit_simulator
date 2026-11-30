@@ -38,6 +38,8 @@ SPEED_STEP_MS = 250
 SPEED_TRACK = pygame.Rect(CONTROLS_X + 7, 205, CONTROLS_WIDTH - 14, 6)
 SPEED_HITBOX = SPEED_TRACK.inflate(18, 24)
 FPS = 60
+# Elenco di font in ordine di preferenza: Segoe UI su Windows, DejaVu Sans/Liberation Sans su Linux.
+FONT_FAMILY = "segoeui, dejavusans, liberationsans, sans-serif"
 BACKGROUND = "#151c25"
 PANEL = "#202b36"
 CONTROL = "#2b3947"
@@ -222,9 +224,9 @@ class GameWindow:
 class View:
     def __init__(self, screen: pygame.Surface):
         self.screen = screen
-        self.title = pygame.font.SysFont("segoeui", 24, bold=True)
-        self.body = pygame.font.SysFont("segoeui", 17)
-        self.small = pygame.font.SysFont("segoeui", 14)
+        self.title = pygame.font.SysFont(FONT_FAMILY, 24, bold=True)
+        self.body = pygame.font.SysFont(FONT_FAMILY, 17)
+        self.small = pygame.font.SysFont(FONT_FAMILY, 14)
         self.map_world: World | None = None
         self.map_state: tuple[int, bool] | None = None
         self.map_surface: pygame.Surface | None = None

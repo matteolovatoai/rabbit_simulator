@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from azioni import esegui
 from baseline import interpreta
-from world import DeathCause, Terrain, World, calendar_time
+from world import MATURE_AGE, DeathCause, Terrain, World, calendar_time
 
 
 class WorldTests(unittest.TestCase):
@@ -319,6 +319,31 @@ class WorldTests(unittest.TestCase):
         colonne_asciutte = [x for x in range(world.width)
                             if all(world.tiles[y][x] is not Terrain.WATER for y in range(world.height))]
         self.assertGreaterEqual(len(colonne_asciutte), world.width // GUADO_OGNI)
+
+    def test_young_rabbits_disperse_only_in_the_challenge(self):
+        from world import DIRECTIONS, DISPERSAL_MIN_FOOD
+        for survival in (False, True):
+            world = World(survival=survival)
+            world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+            world.tiles[64][70] = Terrain.TALL_GRASS        # erba a est
+            rabbit = world.new_rabbit(64, 64)
+            world.rabbits = [rabbit]
+            world.tick = 17 * 8                              # primavera, di giorno
+            rabbit.born_at = world.tick - MATURE_AGE         # giovane appena adulto
+            rabbit.dispersal = 2 if survival else None       # nella sfida: verso sud
+            world.daytime_actions([rabbit], {rabbit.position})
+            if survival:
+                self.assertEqual(rabbit.position, (64, 66))  # 2 celle a sud, non verso l'erba
+            else:
+                self.assertEqual(rabbit.position[1], 64)     # fuori dalla sfida va verso l'erba
+            self.assertEqual(DIRECTIONS[2], (0, 1))
+        rabbit.food = DISPERSAL_MIN_FOOD - 1                 # con fame torna a cercare erba
+        self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
+        rabbit.food = 100
+        world.tick = 3 * 8                                   # d'inverno resta nella tana
+        rabbit.born_at = world.tick - MATURE_AGE
+        self.assertEqual(world.season, "Inverno")
+        self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
 
     def test_grass_regrows_fast_only_near_water(self):
         from azioni import RAGGIO_RIVA, celle_di_riva, ricrescita_riva

@@ -9,6 +9,9 @@ TICKS_PER_DAY = 8
 DAYLIGHT_TICKS = 5
 MATURE_AGE = 2 * TICKS_PER_DAY
 END_OF_LONG_MOVES = 5 * TICKS_PER_DAY
+DISPERSAL_CHANCE = 0.5      # nella sfida, metà dei giovani lascia la colonia
+DISPERSAL_MIN_FOOD = 40     # sotto questo cibo il giovane torna a cercare erba
+DISPERSAL_REACH = 30        # celle che un giovane percorre in 3 giorni (2 a passo)
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
 ILLNESS_RISK = 2
 OLD_AGE_DAY = 16
@@ -72,6 +75,8 @@ class Rabbit:
     meals: int = 0
     last_meal: int | None = None
     movement_blocked_until: int = 0
+    # nella sfida: direzione in cui il giovane si allontana (giorni 3-5), -1 se resta
+    dispersal: int | None = None
 
     @property
     def position(self) -> tuple[int, int]:
@@ -318,6 +323,11 @@ class World:
                 continue
             age = rabbit.age(self.tick)
             distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
+            direction = self.dispersal_direction(rabbit, age)
+            if direction is not None:
+                if not self.try_move(rabbit, occupied, direction, 2):
+                    blocked.append((rabbit, direction, 2))
+                continue
             target = self.direction_toward_grass(rabbit, occupied)
             if target is None:
                 direction = self.rng.randrange(len(DIRECTIONS))
@@ -329,6 +339,40 @@ class World:
 
         for rabbit, direction, distance in blocked:
             self.try_move(rabbit, occupied, direction, distance)
+
+    def dispersal_direction(self, rabbit: Rabbit, age: int) -> int | None:
+        """Nella sfida, la direzione in cui un giovane si allontana dalla colonia.
+
+        Al primo passo da adulto (giorno 3) il coniglio decide una volta sola:
+        con probabilità DISPERSAL_CHANCE parte verso la zona meno affollata
+        (crowd_free_direction) e fino al giorno 5 cammina in quella direzione,
+        2 celle a passo, invece di cercare l'erba più vicina. Se il cibo scende sotto DISPERSAL_MIN_FOOD torna a cercare
+        erba. Restituisce None quando il coniglio non si sta disperdendo.
+        """
+        if not self.survival or not MATURE_AGE <= age < END_OF_LONG_MOVES:
+            return None
+        if self.season == "Inverno":   # d'inverno i giovani restano nelle tane: fuori non c'è erba
+            return None
+        if rabbit.dispersal is None:
+            leaves = self.rng.random() < DISPERSAL_CHANCE
+            rabbit.dispersal = self.crowd_free_direction(rabbit) if leaves else -1
+        if rabbit.dispersal < 0 or rabbit.food < DISPERSAL_MIN_FOOD:
+            return None
+        return rabbit.dispersal
+
+    def crowd_free_direction(self, rabbit: Rabbit) -> int:
+        """La direzione che, DISPERSAL_REACH celle più in là, porta nella
+        regione con meno conigli. A parità si sceglie a caso."""
+        from azioni import regione_di
+
+        population = Counter(regione_di(r.x, r.y, self.width) for r in self.rabbits)
+        last = self.width - 1
+        scores = []
+        for index, (dx, dy) in enumerate(DIRECTIONS):
+            x = min(last, max(0, rabbit.x + dx * DISPERSAL_REACH))
+            y = min(last, max(0, rabbit.y + dy * DISPERSAL_REACH))
+            scores.append((population[regione_di(x, y, self.width)], self.rng.random(), index))
+        return min(scores)[2]
 
     def reproduce(self, parents: list[Rabbit], occupied: set[tuple[int, int]]) -> list[Rabbit]:
         newborns = []

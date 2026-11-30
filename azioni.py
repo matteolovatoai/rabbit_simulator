@@ -128,7 +128,7 @@ RAGGIO_LAGO = 10
 SPOSTAMENTO_MASSIMO_FIUME = 8   # di quante celle il fiume può allontanarsi dal suo asse
 
 
-GUADO_OGNI = 16
+GUADO_OGNI = 25
 LARGHEZZA_GUADO = 3
 
 
@@ -185,31 +185,10 @@ def _celle_lago(world, regione):
             if dx * dx + dy * dy <= r * r]
 
 
-NUMERO_SORGENTI = 6
-DISTANZA_SORGENTI = 15   # distanza minima fra due sorgenti (in celle, anche in diagonale)
-
-
-def _celle_sorgenti(world, regione):
-    """NUMERO_SORGENTI celle d'acqua singole, in punti a caso della regione,
-    distanti almeno DISTANZA_SORGENTI fra loro: ognuna fa crescere l'erba
-    intorno (ricrescita_riva) senza tagliare la strada ai conigli."""
-    candidate = [(x, y) for x, y in celle_di(regione, world.width)
-                 if world.tiles[y][x] is not Terrain.WATER]
-    world.rng.shuffle(candidate)
-    scelte = []
-    for x, y in candidate:
-        if all(max(abs(x - a), abs(y - b)) >= DISTANZA_SORGENTI for a, b in scelte):
-            scelte.append((x, y))
-            if len(scelte) == NUMERO_SORGENTI:
-                break
-    return scelte
-
-
 def crea_acqua(world, forma, regione):
-    """Un fiume, un lago o delle sorgenti nella regione. I conigli sulle celle
-    che diventano acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
-    celle = {"fiume": _celle_fiume, "lago": _celle_lago,
-             "sorgenti": _celle_sorgenti}[forma](world, regione)
+    """Un fiume o un lago nella regione. I conigli sulle celle che diventano
+    acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
+    celle = _celle_fiume(world, regione) if forma == "fiume" else _celle_lago(world, regione)
     annegati_prima = world.deaths[DeathCause.DROWNING]
     nuove = 0
     for x, y in celle:

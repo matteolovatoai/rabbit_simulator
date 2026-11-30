@@ -21,6 +21,7 @@ from world import (
 CELL = 7
 RABBIT_SIZE = (16, 24)
 CARROT_SIZE = (12, 12)
+BURROW_SIZE = (9 * CELL, 9 * CELL)   # una tana copre un cerchio di 9 celle
 ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
@@ -601,6 +602,11 @@ class View:
             carrot.subsurface(carrot.get_bounding_rect(min_alpha=16)), CARROT_SIZE
         )
         self.carrot_sprites: dict[tuple[int, int], pygame.Surface] = {}
+        burrow = pygame.image.load(ASSETS / "tana.png").convert_alpha()
+        self.burrow_sprite = pygame.transform.smoothscale(
+            burrow.subsurface(burrow.get_bounding_rect(min_alpha=16)), BURROW_SIZE
+        )
+        self.burrow_sprites: dict[tuple[int, int], pygame.Surface] = {}
         old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
         self.old_rabbit_sprite = pygame.transform.smoothscale(
             old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
@@ -624,9 +630,6 @@ class View:
                     if (x, y) in world.wet_tiles:
                         sprite = self.wet_sprites.get(tile, sprite)
                     self.map_surface.blit(sprite, (x * CELL, y * CELL))
-                    if (x, y) in world.tane:   # tana: un buco scuro sulla cella
-                        pygame.draw.circle(self.map_surface, (74, 52, 36),
-                                           (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2 - 1)
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             # ogni regione esterna è velata dal colore della sua stagione; il centro no
@@ -714,6 +717,18 @@ class View:
             sprite = pygame.transform.scale(base, size)
             self.rabbit_sprites[key] = sprite
         return sprite
+
+    def draw_burrows(self, world: World, camera: Camera):
+        """Uno sprite per tana, al centro del suo cerchio, sotto carote e conigli."""
+        size = (max(1, round(BURROW_SIZE[0] * camera.zoom)), max(1, round(BURROW_SIZE[1] * camera.zoom)))
+        sprite = self.burrow_sprites.get(size)
+        if sprite is None:
+            sprite = self.burrow_sprites[size] = pygame.transform.scale(self.burrow_sprite, size)
+        for x, y in getattr(world, "tane_centri", ()):
+            center = camera.map_to_screen(x * CELL + CELL / 2, y * CELL + CELL / 2)
+            rect = sprite.get_rect(center=(round(center[0]), round(center[1])))
+            if rect.colliderect(MAP_VIEW):
+                self.screen.blit(sprite, rect)
 
     def draw_carrots(self, world: World, camera: Camera):
         """Le carote sopra la mappa, sotto i conigli, con lo zoom della camera."""
@@ -922,6 +937,7 @@ class View:
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
         self.screen.set_clip(map_clip)
+        self.draw_burrows(game.world, game.camera)
         self.draw_carrots(game.world, game.camera)
         for rabbit in game.world.rabbits:
             self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)

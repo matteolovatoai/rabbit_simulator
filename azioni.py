@@ -283,6 +283,9 @@ def scava_tane(world, regione):
         return {"messaggio": f"nessun posto per una tana ({regione})"}
     nuove = len(set(celle) - world.tane)
     world.tane.update(celle)
+    if not hasattr(world, "tane_centri"):   # per la grafica: uno sprite per tana
+        world.tane_centri = []
+    world.tane_centri.append((cx, cy))
     world.terrain_version += 1
     return {"messaggio": f"tana ({regione}): {nuove} posti nuovi, {len(world.tane)} in tutto"}
 

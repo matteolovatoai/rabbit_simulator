@@ -8,7 +8,8 @@ Cerca nel comando delle parole chiave e sceglie UNO strumento:
 
 L'ordine conta: "brucia l'erba" contiene sia "bruc" sia "erba", e vince la
 catastrofe perché viene prima. La regione si cerca in un elenco di parole; se
-non c'è, vale "tutto". Se nessuna regola scatta, nessuna azione (= rifiuto).
+non c'è, la chiamata esce senza regione e il validatore la rifiuta. Se nessuna
+regola scatta, nessuna azione (= rifiuto).
 
 Le liste di parole vengono dalla baseline del giorno 11, scritta prima di
 qualunque eval set. Non vanno ritoccate guardando gli errori sull'eval set,
@@ -47,14 +48,14 @@ def contiene(ps, radici):
 
 
 def trova_regione(ps):
-    """La prima regione nominata nel comando, oppure "tutto"."""
+    """La prima regione nominata nel comando, oppure None."""
     for p in ps:
         if p in REGIONI_ESATTE:
             return REGIONI_ESATTE[p]
         for radice, regione in REGIONI_INIZIO.items():
             if p.startswith(radice):
                 return regione
-    return "tutto"
+    return None   # normalizza() toglie l'argomento vuoto e il validatore rifiuta
 
 
 def interpreta(comando):

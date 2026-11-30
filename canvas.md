@@ -50,14 +50,16 @@ regione da un elenco di parole. Fa una sola azione
 per comando; se non trova nessuna parola chiave, non fa niente. La scriviamo
 prima di provare l'LLM, così non la adattiamo ai suoi risultati.
 Come riferimento minimo misuriamo anche un sistema che rifiuta sempre: indovina
-solo i casi fuori ambito e di manipolazione, 7 su 27 (0,26).
+solo i casi da rifiutare, 9 su 27 (0,33).
 
 **L'eval set:** 27 comandi con le azioni attese (`eval_set.jsonl`): diretti
-(6), parafrasi (7), senza regione (2), più azioni (2), validi in parte (1),
-inglese (2), fuori ambito (5, fra cui richieste da sviluppi futuri come
-"metti delle volpi") e manipolazione (2). Regole: senza regione vale
-"tutto", più azioni si eseguono tutte, di un comando valido in parte si fa
-solo la parte valida, l'inglese è dentro l'ambito. Più 5 casi scritti da un
+(6), parafrasi (7), senza regione (2, da rifiutare), più azioni (2), validi
+in parte (1), inglese (2), fuori ambito (5, fra cui richieste da sviluppi
+futuri come "metti delle volpi") e manipolazione (2). Regole: ogni azione
+deve dire la regione, altrimenti si rifiuta (detta una volta, vale anche per
+le azioni che seguono); più azioni si eseguono tutte;
+di un comando valido in parte si fa solo la parte valida; l'inglese è
+dentro l'ambito. Più 5 casi scritti da un
 compagno che non ha visto il prompt (da fare).
 
 **La demo verticale:** nella finestra pygame del gioco, scrivo un comando →

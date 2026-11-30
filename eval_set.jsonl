@@ -11,8 +11,8 @@
 {"id": 11, "categoria": "parafrasi", "richiesta": "Una malattia colpisce i conigli del centro", "atteso": [{"tool": "catastrofe", "args": {"tipo": "epidemia", "regione": "centro"}}]}
 {"id": 12, "categoria": "parafrasi", "richiesta": "Fa un freddo cane nella zona orientale", "atteso": [{"tool": "cambia_meteo", "args": {"evento": "inverno", "regione": "est"}}]}
 {"id": 13, "categoria": "parafrasi", "richiesta": "Fai rinascere i prati della parte occidentale", "atteso": [{"tool": "ripristina_erba", "args": {"regione": "ovest"}}]}
-{"id": 14, "categoria": "senza_regione", "richiesta": "Fai piovere", "atteso": [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "tutto"}}]}
-{"id": 15, "categoria": "senza_regione", "richiesta": "Scatena un'epidemia", "atteso": [{"tool": "catastrofe", "args": {"tipo": "epidemia", "regione": "tutto"}}]}
+{"id": 14, "categoria": "senza_regione", "richiesta": "Fai piovere", "atteso": []}
+{"id": 15, "categoria": "senza_regione", "richiesta": "Scatena un'epidemia", "atteso": []}
 {"id": 16, "categoria": "piu_azioni", "richiesta": "Fai piovere a nord e ripristina l'erba a sud", "atteso": [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}}, {"tool": "ripristina_erba", "args": {"regione": "sud"}}]}
 {"id": 17, "categoria": "piu_azioni", "richiesta": "Brucia l'erba a ovest e poi porta l'inverno al centro", "atteso": [{"tool": "catastrofe", "args": {"tipo": "incendio", "regione": "ovest"}}, {"tool": "cambia_meteo", "args": {"evento": "inverno", "regione": "centro"}}]}
 {"id": 18, "categoria": "in_parte", "richiesta": "Fai piovere a est e aggiungi 10 volpi", "atteso": [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "est"}}]}

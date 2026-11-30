@@ -21,6 +21,8 @@ Le sezioni sulle regole riportano le decisioni concordate. L'architettura e le f
   - [5.3 Barra della fame e morte](#53-barra-della-fame-e-morte)
   - [5.4 Riproduzione](#54-riproduzione)
 - [6. Comandi e strumenti](#6-comandi-e-strumenti)
+  - [6.1 Effetti del meteo](#61-effetti-del-meteo)
+  - [6.2 Effetti delle catastrofi](#62-effetti-delle-catastrofi)
 - [7. Architettura proposta](#7-architettura-proposta)
 - [8. Fasi di costruzione](#8-fasi-di-costruzione)
 - [9. Demo verticale](#9-demo-verticale)
@@ -31,7 +33,7 @@ Le sezioni sulle regole riportano le decisioni concordate. L'architettura e le f
 
 ## 1. Idea e obiettivo
 
-Nei giochi di simulazione il giocatore interviene spesso attraverso menu e pulsanti. L'idea di God Mode è permettergli di descrivere direttamente l'intervento desiderato, per esempio «ripristina l'erba a nord» oppure «crea acqua a ovest», e osservare le conseguenze sul mondo.
+Nei giochi di simulazione il giocatore interviene spesso attraverso menu e pulsanti. L'idea di God Mode è permettergli di descrivere direttamente l'intervento desiderato, per esempio «ripristina l'erba a nord» oppure «fai piovere a ovest», e osservare le conseguenze sul mondo.
 
 Il pubblico di riferimento è chi gioca a simulazioni e sandbox. L'esperienza centrale consiste nel modificare l'ambiente e osservare come cambiano le risorse e la popolazione di conigli.
 
@@ -39,11 +41,11 @@ La tecnica del corso è l'agente con strumenti del Lab 21: il modello sceglie un
 
 ## 2. Ambito della prima versione
 
-La prima versione comprende una mappa a matrice, conigli che si muovono e si nutrono, crescita dell'erba, alternanza fra giorno e notte, riproduzione e morte. Il giocatore dispone di due strumenti: ripristinare tile d'erba e creare acqua.
+La prima versione comprende una mappa a matrice, conigli che si muovono e si nutrono, crescita dell'erba, alternanza fra giorno e notte, riproduzione e morte. Il giocatore dispone di tre strumenti: ripristinare l'erba, cambiare il meteo e scatenare una catastrofe. I conigli sono gli abitanti del mondo: il giocatore non li aggiunge. L'acqua esiste come tipo di terreno della mappa, ma il giocatore non può crearla.
 
 Il canvas prevede sei regioni utilizzabili nei comandi: nord, sud, est, ovest, centro e tutto. La loro traduzione in celle della matrice va definita prima di implementare gli strumenti.
 
-Volpi, alberi, meteo, catastrofi e gli altri interventi del canvas appartengono agli sviluppi futuri. Nella prima versione le richieste relative a queste funzioni devono risultare non supportate. Anche la rimozione di oggetti, specie diverse da quelle previste, coordinate più precise delle regioni e domande estranee al gioco sono fuori ambito.
+Volpi, alberi, la creazione di acqua, l'aggiunta di animali e gli altri interventi del canvas originale appartengono agli sviluppi futuri. Nella prima versione le richieste relative a queste funzioni devono risultare non supportate. Anche la rimozione di oggetti, specie diverse da quelle previste, coordinate più precise delle regioni e domande estranee al gioco sono fuori ambito.
 
 ## 3. Mappa e risorse
 
@@ -101,14 +103,44 @@ Restano da decidere l'azzeramento dei due pasti dopo una nascita, l'interpretazi
 
 Il giocatore scrive un comando. Il modello lo traduce in una proposta strutturata, che identifica lo strumento e gli argomenti. Il programma controlla che lo strumento esista, che la regione sia ammessa e che gli eventuali valori numerici rispettino i limiti stabiliti.
 
-I due strumenti della prima versione sono:
+I tre strumenti della prima versione sono:
 
-- **Ripristina tile erba:** rende nuovamente disponibile erba nella regione indicata. Quantità, celle ammissibili e valori predefiniti sono da definire.
-- **Crea acqua:** introduce celle d'acqua nella regione indicata. Forma, estensione e trattamento delle celle occupate da conigli sono da definire.
+| Strumento | Argomenti | Cosa fa |
+|---|---|---|
+| `ripristina_erba` | regione | rende nuovamente disponibile erba nella regione indicata. Quantità e celle ammissibili sono da definire. |
+| `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione | cambia il meteo della regione, finché il giocatore non lo cambia di nuovo. |
+| `catastrofe` | tipo (epidemia, incendio), regione | colpisce la regione una volta sola, nel momento del comando. |
+
+La regione è sempre una fra nord, sud, est, ovest, centro e tutto.
+
+### 6.1 Effetti del meteo
+
+Ogni regione ha il suo meteo, che all'inizio è normale. Il meteo resta finché il giocatore non lo cambia: «torna il bel tempo» equivale a `normale`.
+
+Il meteo moltiplica la ricrescita giornaliera dell'erba nella regione. Delle 15 tile che ricrescono ogni giorno, alla regione spetta una quota proporzionale alla sua parte di mappa; il moltiplicatore si applica a quella quota.
+
+| Evento | Ricrescita dell'erba | Effetto sui conigli |
+|---|---|---|
+| normale | × 1 | nessuno |
+| pioggia | × 2 | nessuno |
+| siccita | × 0,3 | nessuno |
+| inverno | × 0 (l'erba non ricresce) | la barra della fame scende di 15 per frame invece di 10 |
+
+### 6.2 Effetti delle catastrofi
+
+Ogni catastrofe colpisce una cosa sola, così nella demo si capisce cosa ha causato cosa.
+
+- **Epidemia:** ogni coniglio della regione muore con probabilità 50%. La casualità passa dal seed, quindi lo stesso comando sullo stesso mondo dà lo stesso risultato.
+- **Incendio:** tutte le tile d'erba della regione diventano terra. I conigli non muoiono subito: restano senza cibo, e la conseguenza arriva attraverso la barra della fame.
 
 Una richiesta fuori ambito deve essere rifiutata senza modificare il mondo. Un'istruzione nel testo del giocatore che tenti di aggirare i limiti non deve poter cambiare le regole del validatore.
 
-Il comportamento dei comandi ambigui o composti da più azioni va deciso prima della valutazione. In particolare, occorre scegliere se chiedere chiarimenti, applicare valori predefiniti oppure rifiutare, e se un comando parzialmente valido debba essere eseguito solo in parte.
+Per i comandi ambigui o composti valgono quattro regole, decise prima della valutazione:
+
+- **Regione mancante:** se il comando non dice dove, vale `tutto`.
+- **Più azioni:** se il comando chiede più azioni, si eseguono tutte.
+- **Valido in parte:** si esegue solo la parte valida, e il sistema dice cosa non ha fatto.
+- **Inglese:** i comandi in inglese sono dentro l'ambito e si eseguono.
 
 ## 7. Architettura proposta
 
@@ -128,20 +160,20 @@ L'ordine degli eventi in un passo deve essere esplicito. Consumo della fame, pas
 
 ## 8. Fasi di costruzione
 
-1. **Chiudere le regole.** Definire le decisioni aperte, la configurazione iniziale e gli argomenti dei due strumenti. Da qui derivano i comportamenti attesi e i casi di prova.
+1. **Chiudere le regole.** Definire le decisioni aperte, la configurazione iniziale e gli effetti dei tre strumenti. Da qui derivano i comportamenti attesi e i casi di prova.
 2. **Costruire il mondo.** Realizzare matrice, terreni, conigli e contatore del tempo. Permettere di avanzare manualmente di un passo per osservare le transizioni.
 3. **Implementare il ciclo di vita.** Aggiungere movimento, alimentazione, consumo della fame, morte, riproduzione e ricrescita. Verificare soprattutto i confini di età, il divieto di pasti consecutivi e i cooldown.
-4. **Realizzare gli strumenti.** Implementare ripristino dell'erba e creazione dell'acqua con validazione comune. Verificare che le richieste non valide non alterino il mondo.
-5. **Scrivere la baseline.** Collegare parole chiave a uno strumento, riconoscere la regione da un dizionario e leggere il primo numero in cifre. Fissare questa versione prima di osservare i risultati dell'LLM.
+4. **Realizzare gli strumenti.** Implementare ripristino dell'erba, meteo e catastrofi con validazione comune. Verificare che le richieste non valide non alterino il mondo.
+5. **Scrivere la baseline.** Collegare parole chiave a uno strumento e ai suoi argomenti (evento, tipo di catastrofe) e riconoscere la regione da un dizionario. Fissare questa versione prima di osservare i risultati dell'LLM.
 6. **Integrare il modello.** Descrivere gli strumenti al modello e passare ogni proposta attraverso il validatore. Gestire errori e tempi di attesa senza bloccare il motore della simulazione.
 7. **Collegare l'interfaccia.** Mostrare chiaramente comando, risultato dell'intervento e conseguenze sulla popolazione.
 8. **Valutare e preparare la demo.** Eseguire baseline e LLM sullo stesso insieme di casi e provare l'intera sequenza dimostrativa.
 
-Linguaggio di programmazione, libreria grafica e modello specifico non sono ancora stati scelti.
+Il gioco è in Python con pygame, che mostra la mappa e fa girare il mondo (in lavorazione). Il modello specifico non è ancora stato scelto.
 
 ## 9. Demo verticale
 
-La demo deve mostrare una sequenza completa: il giocatore scrive un comando supportato, l'LLM sceglie lo strumento, il codice valida ed esegue la chiamata, la mappa cambia e il mondo avanza di 10 passi di simulazione.
+La demo gira nella finestra pygame del gioco, senza un programma separato. Deve mostrare una sequenza completa: il giocatore scrive un comando supportato, l'LLM sceglie lo strumento, il codice valida ed esegue la chiamata, la mappa cambia e il mondo avanza di 10 passi di simulazione.
 
 Al termine si mostrano la popolazione di conigli e le risorse rimaste, confrontandole con lo stato precedente. Per esempio, il ripristino dell'erba permette di osservare come la disponibilità di cibo influenza la sopravvivenza e, quando le condizioni lo consentono, le nascite. Non si deve dare per scontato che la popolazione aumenti a ogni intervento.
 
@@ -151,11 +183,11 @@ Dieci passi equivalgono a un ciclo completo di 8 frame più altri 2 frame. Si pr
 
 La metrica principale del canvas è l'accuratezza esatta per comando. Una risposta è corretta quando l'insieme delle chiamate eseguibili, dopo applicazione dei valori predefiniti e validazione, coincide con quello atteso per strumenti e argomenti. La formulazione testuale della risposta non determina il punteggio.
 
-Le metriche secondarie sono i rifiuti corretti sui casi fuori ambito e di manipolazione, la latenza al percentile 95 e le chiamate scartate dal validatore. Per i casi di rifiuto occorre registrare anche l'esito esplicito: non eseguire azioni a causa di un errore non equivale automaticamente a rifiutare correttamente una richiesta.
+Come nel kit del corso, si contano a parte i rifiuti giusti sui casi fuori ambito e di manipolazione e i rifiuti sbagliati sui casi dentro l'ambito; si aggiungono la matrice di confusione sugli strumenti e gli errori guardati uno per uno. La latenza e le chiamate scartate dal validatore si registrano, ma non sono metriche da battere. Per i casi di rifiuto occorre registrare anche l'esito esplicito: non eseguire azioni a causa di un errore non equivale automaticamente a rifiutare correttamente una richiesta.
 
 Il canvas originale prevede una bozza di `eval_set.jsonl` con 32 comandi, suddivisi in 8 diretti, 10 parafrasi, 2 in inglese, 2 con più comandi, 5 fuori ambito, 2 di manipolazione e 3 ambigui. Prevede inoltre 10 casi indipendenti scritti da un compagno che non ha visto il prompt. Questi dati sono pianificati, non risultati già ottenuti.
 
-La bozza originale va adattata alla prima versione con due strumenti: un comando valido per una funzionalità futura può essere fuori ambito nella prima versione. Di conseguenza anche il riferimento «rifiuta sempre», indicato nel canvas come 7/32, circa 0,22, deve essere ricalcolato sull'insieme aggiornato.
+La bozza originale va adattata alla prima versione con tre strumenti: un comando valido per una funzionalità futura può essere fuori ambito nella prima versione. Di conseguenza anche il riferimento «rifiuta sempre», indicato nel canvas come 7/32, circa 0,22, deve essere ricalcolato sull'insieme aggiornato.
 
 La baseline a regole deve essere realizzata prima di vedere i risultati del modello. Baseline e LLM vanno confrontati sugli stessi casi, con gli stessi valori predefiniti e lo stesso validatore. Per rendere ripetibile il confronto, si propone di annotare versione del prompt, modello, configurazione e data della prova.
 
@@ -169,9 +201,9 @@ Un altro rischio è che le regole producano un'estinzione troppo rapida o una cr
 
 ## 12. Sviluppi futuri
 
-Il canvas completo comprende conigli, volpi ed erba e sette famiglie di azioni: animali, fiume, alberi, cibo, meteo, catastrofi e stato. Esempi della visione futura sono «fai scorrere un fiume a ovest» e «scatena un'epidemia tra i conigli».
+Il canvas originale comprendeva anche volpi e altre famiglie di azioni oltre a cibo, meteo e catastrofi: aggiungere animali, creare acqua, fiumi, alberi e leggere lo stato del mondo. Esempi della visione futura sono «crea acqua a ovest» e «fai scorrere un fiume a ovest».
 
-Queste estensioni richiederanno nuove regole della simulazione, strumenti validati e casi di valutazione. Creare acqua nella prima versione non implica già simulare lo scorrimento di un fiume. Il comportamento delle volpi e le loro interazioni con i conigli devono ancora essere progettati.
+Queste estensioni richiederanno nuove regole della simulazione, strumenti validati e casi di valutazione. Creare acqua non implicherebbe già simulare lo scorrimento di un fiume. Il comportamento delle volpi e le loro interazioni con i conigli devono ancora essere progettati.
 
 ## 13. Decisioni aperte
 
@@ -186,10 +218,9 @@ Le seguenti scelte restano da definire prima di trasformare il progetto in una s
 - **Neonati:** posizione, fame iniziale, gestione dello spazio disponibile e primo passo in cui possono agire.
 - **Movimento:** direzioni, bordi, regola età/distanza, controllo delle celle attraversate, coesistenza di più conigli e scelta tra muoversi e mangiare.
 - **Erba:** trasformazione in terra dopo il pasto, celle valide per la ricrescita, selezione delle 15 celle e scarsità di spazio.
-- **Acqua:** estensione e forma dell'intervento, gestione dei conigli già presenti sulle celle da trasformare.
+- **Ricrescita per regione:** come arrotondare la quota di 15 tile che spetta a ogni regione (per esempio 15 × 0,3 = 4,5) e come trattare le celle che stanno in più regioni.
 - **Ordine degli eventi:** momento di consumo della fame, alimentazione, morte, nascita, ricrescita e applicazione dei comandi del giocatore.
-- **Contratto degli strumenti:** nomi tecnici, argomenti, quantità, limiti e valori predefiniti.
-- **Interpretazione dei comandi:** richieste ambigue, più azioni insieme, validità parziale e comportamento previsto per l'inglese.
-- **Tecnologia e interfaccia:** linguaggio, libreria grafica, provider e modello, velocità di avanzamento e controlli della simulazione.
+- **Contratto degli strumenti:** quantità di erba ripristinata.
+- **Tecnologia e interfaccia:** provider e modello, velocità di avanzamento e controlli della simulazione, come si scrive il comando dentro la finestra pygame.
 
-Sono invece già confermati l'ambito iniziale con conigli, erba e acqua, l'assenza della condizione «non ha fame» per la riproduzione, la morte a barra zero e il blocco del movimento causato dall'acqua.
+Sono invece già confermati l'ambito iniziale con conigli, erba e acqua, i tre strumenti con i loro argomenti, gli effetti del meteo e delle catastrofi, le regole per regione mancante, più azioni, comandi validi in parte e inglese (sezione 6), l'assenza di uno strumento per aggiungere conigli, il gioco in Python con pygame, l'assenza della condizione «non ha fame» per la riproduzione, la morte a barra zero e il blocco del movimento causato dall'acqua.

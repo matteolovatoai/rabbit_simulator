@@ -229,19 +229,19 @@ Il validatore impedisce azioni non supportate e richieste di aggiramento delle r
 
 | Strumento | Argomenti | Cosa fa |
 |---|---|---|
-| `ripristina_erba` | regione | riporta a erba le celle di terra della regione. La quantità è da definire (sezione 14). |
+| `ripristina_erba` | regione | riporta a erba tutte le celle di terra della regione. |
 | `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione | cambia il meteo della regione, finché il giocatore non lo cambia di nuovo. |
 | `catastrofe` | tipo (epidemia, incendio), regione | colpisce la regione una volta sola, nel momento del comando. |
 
 La regione è una fra nord, sud, est, ovest, centro e tutto. I conigli sono gli abitanti del mondo: nessuno strumento li aggiunge. L'acqua esiste come terreno (sezione 3), ma il giocatore non può ancora crearla.
 
-Le regioni sostituiscono, per questa versione, la proposta di indicare quantità e coordinate della matrice: sono più semplici da dire per il giocatore e da valutare. La suddivisione delle regioni sulla matrice 128 × 128 è da definire (sezione 14).
+Il centro è il quadrato del terzo centrale, dalle righe e colonne 42 a 85. Le altre celle appartengono al bordo più vicino. A parità di distanza prevalgono, nell'ordine, nord, sud, ovest ed est.
 
 ### 13.2 Effetti del meteo
 
 Ogni regione ha il suo meteo, che all'inizio è normale. Il meteo resta finché il giocatore non lo cambia: «torna il bel tempo» equivale a `normale`.
 
-Il meteo moltiplica la ricrescita giornaliera dell'erba nella regione. Alla regione spetta una quota proporzionale alla sua parte di mappa, calcolata sul limite di 5 celle al giorno della sezione 3.
+Il limite giornaliero parte da 5 celle e viene moltiplicato per la media dei moltiplicatori, ponderata per l'area delle regioni. Il motore arrotonda il risultato all'intero più vicino e sceglie le celle di terra senza duplicati. Ogni cella è più o meno probabile in base al moltiplicatore della sua regione. Le celle in inverno sono escluse.
 
 | Evento | Ricrescita dell'erba | Effetto sui conigli |
 |---|---|---|
@@ -260,11 +260,13 @@ Ogni catastrofe colpisce una cosa sola, così si capisce cosa ha causato cosa.
 ### 13.4 Regole dei comandi
 
 - **Regione mancante:** se il comando non dice dove, vale `tutto`.
-- **Più azioni:** se il comando chiede più azioni, si eseguono tutte.
+- **Più azioni:** il motore esegue tutte le chiamate valide prodotte dall'interprete. La baseline propone al massimo una chiamata per comando.
 - **Valido in parte:** si esegue solo la parte valida, e il sistema dice cosa non ha fatto.
-- **Inglese:** i comandi in inglese sono dentro l'ambito e si eseguono.
+- **Inglese:** i comandi in inglese rientrano nell'ambito della valutazione. La baseline usa le parole chiave definite in `baseline.py`.
 
-La demo verticale gira nella finestra pygame: comando → scelta dello strumento → validazione → cambiamento del mondo → 10 passi → popolazione e risorse prima e dopo. Dieci passi equivalgono a un ciclo completo più due passi.
+Nella finestra Pygame, clicca sul campo **Comando divino**, scrivi un comando e premi **Invio**. L'interprete elabora il testo in un thread separato. Il gioco valida e applica le chiamate alla partita corrente anche durante la pausa, poi mostra l'esito.
+
+L'interprete predefinito è la baseline. L'opzione `--interprete llm` seleziona Groq. Se l'LLM non è disponibile all'avvio, il pannello segnala il passaggio alla baseline. Il log dei comandi interpretati dall'LLM durante il gioco è `risultati/log_gioco.jsonl`.
 
 ### 13.5 Valutazione
 
@@ -291,12 +293,6 @@ Il canvas originale comprendeva anche volpi e altre famiglie di azioni: aggiunge
 
 Le regole principali del game loop sono definite. Prima o durante l'implementazione restano da fissare queste convenzioni tecniche, senza considerarle già concordate:
 
-- Velocità dei passi, controlli dell'interfaccia e come si scrive il comando dentro la finestra pygame. Il gioco è in Python con pygame.
-- Suddivisione delle regioni sulla matrice 128 × 128. **Proposta in `azioni.py`, da confermare:** il centro è il quadrato del terzo centrale (righe e colonne 42-85); il resto si divide lungo le diagonali, e ogni cella va al bordo più vicino. Ogni cella sta in una sola regione: nord e sud 3.654 celle, ovest ed est 3.570, centro 1.936.
-- Quantità di celle riportate a erba da `ripristina_erba`. **Proposta in `azioni.py`, da confermare:** tutte le celle di terra della regione.
-- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo. **Proposta in `azioni.py`, da confermare:** si arrotonda il totale e lo si divide con il metodo dei resti più grandi, con i pareggi decisi dal seed. Al collegamento con il motore, il prototipo dovrà usare il limite base di 5 celle al giorno.
-- Il collegamento di `azioni.py` al motore prevede `esegui(mondo, chiamata)` per i comandi, `ricrescita_del_giorno(mondo)` per la ricrescita per regione e `consumo_fame(mondo, coniglio)` per l'aumento della fame in base al meteo. L'interfaccia richiesta (terreno, conigli con riga e colonna, meteo, rng) è descritta in testa al file.
-- Origine e orientamento delle coordinate della matrice.
 - Probabilità esatta di scegliere 1 o 2 tile nei giorni 3–5; la scelta casuale è confermata, ma non è stata assegnata esplicitamente una distribuzione.
 - Riutilizzo o nuova estrazione di direzione e distanza nel secondo controllo dei conigli bloccati.
 - Al riavvio, riutilizzo del seed oppure generazione di una nuova disposizione iniziale.

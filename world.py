@@ -1,9 +1,7 @@
 import logging
-import math
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import lru_cache
 from random import Random
 
 
@@ -38,41 +36,6 @@ def daily_mortality_risk(life_day: int) -> int:
     days_at_lower_rate = min(life_day, OLD_AGE_DAY) - 1
     days_at_higher_rate = max(0, life_day - OLD_AGE_DAY)
     return min(99, 2 * days_at_lower_rate + 4 * days_at_higher_rate)
-
-
-def regione_di(riga: int, colonna: int, lato: int) -> str:
-    """Il terzo centrale è il centro. Altrove prevale il bordo più vicino."""
-    terzo = lato // 3
-    if terzo <= riga < lato - terzo and terzo <= colonna < lato - terzo:
-        return "centro"
-    distanze = (riga, lato - 1 - riga, colonna, lato - 1 - colonna)
-    return min(zip(distanze, REGIONS), key=lambda coppia: coppia[0])[1]
-
-
-@lru_cache(maxsize=4)
-def celle_per_regione(lato: int) -> dict[str, list[tuple[int, int]]]:
-    celle = {regione: [] for regione in REGIONS}
-    for riga in range(lato):
-        for colonna in range(lato):
-            celle[regione_di(riga, colonna, lato)].append((riga, colonna))
-    return celle
-
-
-def quote_di_ricrescita(meteo: dict[str, str], lato: int, rng: Random) -> dict[str, int]:
-    """Distribuisce la ricrescita proporzionalmente all'area e al meteo."""
-    celle = celle_per_regione(lato)
-    quote = {
-        regione: GRASS_REGROWTH * len(celle[regione]) / (lato * lato)
-        * GRASS_WEATHER_MULTIPLIER[meteo[regione]]
-        for regione in REGIONS
-    }
-    intere = {regione: math.floor(quota) for regione, quota in quote.items()}
-    da_dare = round(sum(quote.values())) - sum(intere.values())
-    spareggio = {regione: rng.random() for regione in REGIONS}
-    ordine = sorted(REGIONS, key=lambda r: (quote[r] - intere[r], spareggio[r]), reverse=True)
-    for regione in ordine[:da_dare]:
-        intere[regione] += 1
-    return intere
 
 
 class Terrain(Enum):
@@ -188,24 +151,9 @@ class World:
         return DeathCause.OLD_AGE if life_day >= OLD_AGE_DAY else DeathCause.ILLNESS
 
     def regrow_grass(self):
-        if all(evento == "normale" for evento in self.meteo.values()):
-            short_grass = [
-                (y, x) for y, row in enumerate(self.tiles) for x, tile in enumerate(row)
-                if tile is Terrain.SHORT_GRASS
-            ]
-            patches = self.rng.sample(short_grass, min(GRASS_REGROWTH, len(short_grass)))
-        else:
-            regions = celle_per_regione(self.width)
-            patches = []
-            for region, quota in quote_di_ricrescita(self.meteo, self.width, self.rng).items():
-                if quota:
-                    short_grass = [(y, x) for y, x in regions[region]
-                                   if self.tiles[y][x] is Terrain.SHORT_GRASS]
-                    patches.extend(self.rng.sample(short_grass, min(quota, len(short_grass))))
-        for y, x in patches:
-            self.tiles[y][x] = Terrain.TALL_GRASS
-        if patches:
-            self.terrain_version += 1
+        # Import locale perché le azioni usano i tipi del motore.
+        from azioni import ricrescita_del_giorno
+        ricrescita_del_giorno(self)
 
     def is_free(self, x: int, y: int, occupied: set[tuple[int, int]]) -> bool:
         return (
@@ -277,6 +225,8 @@ class World:
         return newborns
 
     def step(self):
+        from azioni import consumo_fame
+
         if self.finished:
             return
 
@@ -307,9 +257,7 @@ class World:
 
         survivors = []
         for rabbit in active:
-            region = regione_di(rabbit.y, rabbit.x, self.width)
-            hunger = WINTER_HUNGER_PER_TICK if self.meteo[region] == "inverno" else HUNGER_PER_TICK
-            rabbit.food = max(0, rabbit.food - hunger)
+            rabbit.food = max(0, rabbit.food - consumo_fame(self, rabbit))
             if rabbit.food == 0 and rabbit.id in starving:
                 self.record_death(rabbit, DeathCause.HUNGER)
                 continue

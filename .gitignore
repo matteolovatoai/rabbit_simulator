@@ -9,11 +9,12 @@ GEMINI.md
 .cursor/
 .github/copilot-instructions.md
 
-<<<<<<< HEAD
 # chiavi API
 .env
 
 # Python
 .venv/
 __pycache__/
->>>>>>> 674d18e (Aggiunto game loop Pygame con gli sprite)
+
+# log dei comandi dati giocando
+risultati/log_gioco.jsonl

@@ -21,3 +21,6 @@ __pycache__/
 # log dei comandi dati giocando
 risultati/log_gioco.jsonl
 risultati/log_aiutante_gioco.jsonl
+
+# macOS
+.DS_Store

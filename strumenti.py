@@ -17,11 +17,14 @@ STRUMENTI = {
 }
 
 # L'aiutante (aiutante.py) fa crescere i conigli: un'azione ogni 5 giorni, in
-# una regione sola, con gli strumenti che aiutano.
+# una regione sola. Non crea erba: crea acqua, e vicino all'acqua l'erba
+# ricresce in fretta (azioni.ricrescita_riva); oppure cambia il meteo, o
+# manda i conigli in letargo per passare l'inverno (azioni.letargo).
 REGIONI_AIUTANTE = [r for r in REGIONI if r != "tutto"]
 STRUMENTI_AIUTANTE = {
-    "ripristina_erba": {"regione": REGIONI_AIUTANTE},
+    "crea_acqua": {"forma": ["fiume", "lago"], "regione": REGIONI_AIUTANTE},
     "cambia_meteo": {"evento": ["pioggia", "normale"], "regione": REGIONI_AIUTANTE},
+    "letargo": {"regione": REGIONI_AIUTANTE},
 }
 
 STRUMENTI_PARTITA = {

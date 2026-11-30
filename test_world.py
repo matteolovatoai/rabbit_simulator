@@ -410,6 +410,24 @@ class WorldTests(unittest.TestCase):
         world.daytime_actions([sazio], {sazio.position})
         self.assertEqual(sazio.position, (64, 20))           # con fame torna verso l'erba a est
 
+    def test_carrots_are_rare_and_stop_hunger_for_five_ticks(self):
+        from azioni import CAROTE_AL_GIORNO, PASSI_CAROTA, consumo_fame, nascono_carote
+        world = World(survival=True)
+        nascono_carote(world)
+        self.assertEqual(len(world.carote), CAROTE_AL_GIORNO)
+        carota = next(iter(world.carote))
+        rabbit = world.new_rabbit(*carota)
+        world.rabbits = [rabbit]
+        world.tick = 8                                       # di giorno
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertNotIn(carota, world.carote)               # mangiata
+        self.assertEqual(rabbit.position, carota)            # mangiare occupa il passo
+        for passo in range(PASSI_CAROTA):
+            world.tick = 8 + passo
+            self.assertEqual(consumo_fame(world, rabbit), 0)
+        world.tick = 8 + PASSI_CAROTA                        # il sesto passo si torna a consumare
+        self.assertGreater(consumo_fame(world, rabbit), 0)
+
     def test_grass_regrows_fast_only_near_water(self):
         from azioni import RAGGIO_RIVA, celle_di_riva, ricrescita_riva
         world = World()

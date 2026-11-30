@@ -92,6 +92,8 @@ class Rabbit:
     dispersal: int | None = None
     # nella sfida: la direzione in cui gira un coniglio sazio
     wander: int | None = None
+    # dopo una carota il coniglio non consuma cibo fino a questo passo compreso
+    carrot_until: int = -1
 
     @property
     def position(self) -> tuple[int, int]:
@@ -126,6 +128,8 @@ class World:
     meteo_fine: dict[str, int] = field(init=False, default_factory=dict)
     # celle delle tane (azioni.scava_tane): chi ci sta dentro non consuma cibo
     tane: set[tuple[int, int]] = field(init=False, default_factory=set)
+    # carote sulla mappa (azioni.nascono_carote): rare, chi ne mangia una salta 5 passi di fame
+    carote: set[tuple[int, int]] = field(init=False, default_factory=set)
     wet_tiles: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
     last_restore_day: int | None = field(init=False, default=None)
     epidemic_region: str | None = field(init=False, default=None)
@@ -336,6 +340,10 @@ class World:
             winter_burrows = burrows and self.winter_at(rabbit.x, rabbit.y)
             if winter_burrows and rabbit.position in self.tane:
                 continue   # d'inverno chi è nella tana ci resta fino alla primavera
+            if rabbit.position in self.carote:   # una carota si mangia prima dell'erba
+                from azioni import mangia_carota
+                mangia_carota(self, rabbit)
+                continue
             can_eat = (
                 self.tiles[rabbit.y][rabbit.x] is Terrain.TALL_GRASS
                 and (rabbit.last_meal is None or self.tick - rabbit.last_meal >= 2)

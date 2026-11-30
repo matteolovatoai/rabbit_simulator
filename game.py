@@ -621,6 +621,9 @@ class View:
                     if (x, y) in world.tane:   # tana: un buco scuro sulla cella
                         pygame.draw.circle(self.map_surface, (74, 52, 36),
                                            (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2 - 1)
+                    if (x, y) in world.carote:   # carota: un punto arancione
+                        pygame.draw.circle(self.map_surface, (255, 140, 30),
+                                           (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2)
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             # ogni regione esterna è velata dal colore della sua stagione; il centro no

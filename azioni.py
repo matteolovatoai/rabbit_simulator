@@ -365,6 +365,8 @@ def ricrescita_del_giorno(world):
     if scelte:
         world.terrain_version += 1
     sparsa = ricrescita_sparsa(world) if getattr(world, "survival", False) else 0
+    if getattr(world, "survival", False):
+        nascono_carote(world)
     return len(scelte) + ricrescita_riva(world) + ricrescita_concime(world) + sparsa
 
 
@@ -416,6 +418,29 @@ def ricrescita_sparsa(world):
     return n
 
 
+CAROTE_AL_GIORNO = 1   # nella sfida: rare
+PASSI_CAROTA = 5       # chi mangia una carota non consuma cibo per 5 passi
+
+
+def nascono_carote(world):
+    """All'alba nascono CAROTE_AL_GIORNO carote su celle d'erba a caso (non acqua,
+    non terra sterile, non dove ce n'è già una). Restano finché qualcuno le mangia."""
+    for _ in range(CAROTE_AL_GIORNO):
+        for _ in range(20):   # qualche tentativo per trovare una cella d'erba
+            x, y = world.rng.randrange(world.width), world.rng.randrange(world.height)
+            if world.tiles[y][x] in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS) and (x, y) not in world.carote:
+                world.carote.add((x, y))
+                world.terrain_version += 1
+                break
+
+
+def mangia_carota(world, rabbit):
+    """Il coniglio mangia la carota della sua cella: per PASSI_CAROTA passi non consuma cibo."""
+    world.carote.discard(rabbit.position)
+    world.terrain_version += 1
+    rabbit.carrot_until = world.tick + PASSI_CAROTA - 1   # 5 passi, contando questo
+
+
 def ricrescita_riva(world):
     """Vicino all'acqua l'erba ricresce in fretta: all'alba ogni cella di erba
     bassa della riva torna alta con probabilità PROBABILITA_RIVA, moltiplicata
@@ -438,6 +463,8 @@ def consumo_fame(world, rabbit):
     regione = regione_di(rabbit.x, rabbit.y, world.width)
     if rabbit.position in getattr(world, "tane", ()):
         return 0   # nella tana non si consuma cibo
+    if world.tick <= rabbit.carrot_until:
+        return 0   # dopo una carota, PASSI_CAROTA passi senza consumare cibo
     consumo = WINTER_HUNGER_PER_TICK if world.meteo[regione] == "inverno" else HUNGER_PER_TICK
     if in_letargo(world, rabbit):
         consumo = round(consumo * FAME_IN_LETARGO)

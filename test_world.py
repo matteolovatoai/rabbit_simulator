@@ -1,10 +1,14 @@
+import json
 import unittest
+from io import BytesIO
 from itertools import combinations
 from unittest.mock import patch
 
-from azioni import esegui
+from azioni import (aggiorna_eventi, aggiorna_meteore, celle_di_riva, esegui, esegui_comando_divino,
+                    prato_umido_attivo, regione_di)
 from baseline import interpreta
-from world import HUNGRY_FOOD, MATURE_AGE, DeathCause, Terrain, World, calendar_time
+from world import (HUNGRY_FOOD, MATURE_AGE, METEORA_VOLO_MS, TICKS_PER_DAY,
+                   DeathCause, Terrain, World, calendar_time)
 
 
 class WorldTests(unittest.TestCase):
@@ -602,6 +606,186 @@ class WorldTests(unittest.TestCase):
         world.rabbits = [parent]
         world.tick = tick
         return world, parent
+
+
+class EventiDiviniTests(unittest.TestCase):
+    @staticmethod
+    def evento(world, nome, regione="centro", **args):
+        return esegui_comando_divino(world, {"tool": nome, "args": {"regione": regione, **args}})
+
+    def test_tornado_moves_kills_and_changes_each_terrain_on_its_path(self):
+        world = World()
+        world.tiles[64][65:67] = [Terrain.WATER, Terrain.SHORT_GRASS]
+        world.rabbits = [world.new_rabbit(x, y) for x, y in ((66, 64), (69, 64), (90, 90))]
+        self.assertTrue(self.evento(world, "tornado", direzione="est", larghezza=1, durata_tick=2)["eseguita"])
+        self.assertEqual(world.tiles[64][64:67], [Terrain.SHORT_GRASS, Terrain.SHORT_GRASS, Terrain.BARREN])
+        self.assertEqual(world.deaths[DeathCause.TORNADO], 1)
+        world.step()
+        self.assertEqual(world.deaths[DeathCause.TORNADO], 2)
+        self.assertEqual(world.tornado_attivi, [])
+
+    def test_tornado_can_stop_before_touching_water(self):
+        world = World()
+        world.tiles[64][65] = Terrain.WATER
+        self.assertTrue(self.evento(world, "tornado", direzione="est", larghezza=1, ferma_al_lago=True)["eseguita"])
+        self.assertEqual(world.tiles[64][64:67], [Terrain.SHORT_GRASS, Terrain.WATER, Terrain.TALL_GRASS])
+        self.assertEqual(world.tornado_attivi, [])
+
+    def test_fire_melts_ice_and_stays_lethal_until_expiration(self):
+        world = World()
+        world.tiles[64][65:68] = [Terrain.SHORT_GRASS, Terrain.ICE, Terrain.TALL_GRASS]
+        world.ghiaccio_fine[66, 64] = 10
+        world.rabbits = [world.new_rabbit(x, y) for x, y in ((65, 64), (90, 90), (100, 100))]
+        self.assertTrue(self.evento(world, "fuoco", forma="striscia", direzione="est", durata_tick=2)["eseguita"])
+        self.assertEqual(world.tiles[64][64:68], [Terrain.BARREN, Terrain.BARREN, Terrain.WATER, Terrain.TALL_GRASS])
+        self.assertNotIn((66, 64), world.ghiaccio_fine)
+        self.assertEqual(world.deaths[DeathCause.FIRE], 1)
+        world.rabbits[0].x, world.rabbits[0].y = (64, 64)
+        world.step()
+        self.assertEqual(world.deaths[DeathCause.FIRE], 2)
+        world.step()
+        self.assertEqual(world.fuoco_fine, {})
+
+    def test_meteor_turns_water_into_a_burning_crater(self):
+        world = World()
+        world.tiles[64][64] = Terrain.WATER
+        world.rabbits = [world.new_rabbit(65, 64), world.new_rabbit(90, 90)]
+        self.assertTrue(self.evento(world, "meteore", raggio=1, durata_tick=3)["eseguita"])
+        self.assertIsNone(aggiorna_meteore(world, METEORA_VOLO_MS - 1))
+        self.assertIs(world.tiles[64][64], Terrain.WATER)
+        self.assertEqual(len(world.rabbits), 2)
+        self.assertFalse(world.fuoco_fine)
+        self.assertFalse(world.centri_meteore)
+        self.assertEqual(aggiorna_meteore(world, 1), 1)
+        self.assertEqual(len(world.impatti_meteore), 5)
+        self.assertEqual(set(world.fuoco_fine), world.impatti_meteore)
+        self.assertTrue(all(world.tiles[y][x] is Terrain.BARREN for x, y in world.impatti_meteore))
+        self.assertEqual(world.deaths[DeathCause.METEOR], 1)
+        self.assertEqual(world.deaths[DeathCause.FIRE], 0)
+
+    def test_maximum_meteor_spans_15_tiles_with_a_circular_footprint(self):
+        world = World()
+        self.assertTrue(self.evento(world, "meteore", bersaglio="bordo_nord", diametro=15)["eseguita"])
+        world.step()
+        self.assertFalse(world.meteore_in_volo)
+        area = world.impatti_meteore
+        left, right = min(x for x, _ in area), max(x for x, _ in area)
+        top, bottom = min(y for _, y in area), max(y for _, y in area)
+        self.assertEqual((right - left + 1, bottom - top + 1), (15, 15))
+        self.assertTrue({(left, top), (left, bottom), (right, top), (right, bottom)}.isdisjoint(area))
+        self.assertGreater(len({regione_di(x, y, world.width) for x, y in area}), 1)
+
+    def test_game_uses_the_meteor_flight_timer_even_when_paused(self):
+        from game import Game
+
+        game = Game(seed=123, tick_ms=500)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        game.paused = True
+        self.assertTrue(self.evento(game.world, "meteore", diametro=15)["eseguita"])
+        game.update(METEORA_VOLO_MS - 1)
+        self.assertEqual(game.world.tick, 0)
+        self.assertFalse(game.world.impatti_meteore)
+        game.update(1)
+        self.assertEqual(game.world.tick, 0)
+        self.assertTrue(game.world.impatti_meteore)
+        self.assertIn("Impatto meteore", game.messaggi[-1])
+
+    def test_epidemic_waves_respect_region_and_hibernation(self):
+        world = World()
+        nord = world.new_rabbit(64, 0)
+        sud = world.new_rabbit(64, 127)
+        world.rabbits = [nord, sud]
+        world.letargo_fine = {"nord": 0}
+        with patch.object(world.rng, "random", return_value=0.0):
+            self.assertTrue(self.evento(world, "epidemia", "nord", ondate=2, risparmia_letargo=True)["eseguita"])
+            self.assertEqual(world.rabbits, [nord, sud])
+            world.tick = TICKS_PER_DAY
+            aggiorna_eventi(world)
+        self.assertEqual(world.rabbits, [sud])
+        self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 1)
+
+    def test_freeze_suspends_both_shore_bonuses_until_thaw(self):
+        world = World(survival=True)
+        for x, y in world.wet_tiles:
+            world.tiles[y][x] = Terrain.SHORT_GRASS
+        self.assertTrue(self.evento(world, "ghiaccio", porzione="nord", durata_giorni=1)["eseguita"])
+        self.assertIs(world.tiles[59][64], Terrain.ICE)
+        self.assertIs(world.tiles[69][64], Terrain.WATER)
+        self.assertTrue(celle_di_riva(world))
+        self.assertTrue(self.evento(world, "ghiaccio", durata_giorni=1)["eseguita"])
+        self.assertFalse(celle_di_riva(world))
+        self.assertFalse(prato_umido_attivo(world))
+        world.tick = TICKS_PER_DAY
+        aggiorna_eventi(world)
+        self.assertTrue(celle_di_riva(world))
+        self.assertEqual(prato_umido_attivo(world), world.wet_tiles)
+
+    def test_event_limits_are_validated_before_modifying_the_map(self):
+        world = World()
+        for nome, args in (("tornado", {"direzione": "est", "larghezza": 8}),
+                           ("fuoco", {"durata_tick": 9}), ("meteore", {"numero": 4}),
+                           ("meteore", {"diametro": 16}),
+                           ("epidemia", {"ondate": 4}), ("ghiaccio", {"massimo_celle": 401})):
+            with self.subTest(nome=nome):
+                self.assertFalse(self.evento(world, nome, **args)["eseguita"])
+        self.assertEqual(world.terrain_version, 0)
+        self.assertEqual(len(world.rabbits), 5)
+
+    def test_local_chat_uses_ollama_schema_and_applies_the_interpreted_event(self):
+        from game import Game, prepara_interprete
+
+        chiamata = {"tool": "fuoco", "args": {"regione": "centro", "raggio": 2, "durata_tick": 6}}
+        corpo = {"message": {"content": json.dumps({"azioni": [chiamata], "testo": ""})}}
+        with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())) as apri:
+            interprete, nome = prepara_interprete("ollama")
+            game = Game(seed=123, interprete=interprete, nome_interprete=nome, eventi_divini=True)
+            self.addCleanup(game.executor.shutdown)
+            self.addCleanup(game.executor_aiutante.shutdown)
+            game.comando = "Incendia il centro con raggio 2 per 6 tick"
+            game.invia_comando()
+            game.in_attesa[2].result(timeout=2)
+            game.applica_comando()
+        richiesta = apri.call_args.args[0]
+        self.assertEqual(richiesta.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertEqual(json.loads(richiesta.data)["model"], "qwen2.5:3b-instruct-q4_K_M")
+        self.assertTrue(game.world.fuoco_fine)
+        self.assertEqual(set(game.world.fuoco_fine.values()), {6})
+        self.assertIn("raggio 2", game.messaggi[0])
+
+    def test_explicit_meteor_spacing_survives_a_model_omission(self):
+        from sistema_llm import interpreta_locale
+
+        chiamata = {"tool": "meteore", "args": {"regione": "centro", "numero": 2, "raggio": 1}}
+        corpo = {"message": {"content": json.dumps({"azioni": [chiamata], "testo": ""})}}
+        with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())):
+            (azione,), _ = interpreta_locale("Due meteore al centro, distanti almeno 12 celle")
+        world = World()
+        self.assertTrue(esegui_comando_divino(world, azione)["eseguita"])
+        self.assertEqual(azione["args"]["distanza_minima"], 12)
+        aggiorna_meteore(world, METEORA_VOLO_MS)
+        centri = [(x, y) for x, y in world.impatti_meteore
+                  if {(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)} <= world.impatti_meteore]
+        self.assertEqual(len(centri), 2)
+        (ax, ay), (bx, by) = centri
+        self.assertGreaterEqual((ax - bx) ** 2 + (ay - by) ** 2, 12 ** 2)
+
+    def test_meteor_dimensions_in_prompt_are_preserved_and_validated(self):
+        from sistema_llm import interpreta_locale
+
+        chiamata = {"tool": "meteore", "args": {"regione": "centro", "raggio": 4}}
+        corpo = {"message": {"content": json.dumps({"azioni": [chiamata], "testo": ""})}}
+        for misura, atteso in (("15x15", 15), ("16 per 16", 16), ("10 × 12", None)):
+            with self.subTest(misura=misura), patch(
+                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
+            ):
+                azioni, testo = interpreta_locale(f"Una meteora al centro da {misura} tiles")
+                if atteso is None:
+                    self.assertFalse(azioni)
+                    self.assertIn("circolare", testo)
+                else:
+                    self.assertEqual(azioni[0]["args"]["diametro"], atteso)
+                    self.assertEqual(esegui_comando_divino(World(), azioni[0])["eseguita"], atteso == 15)
 
 
 if __name__ == "__main__":

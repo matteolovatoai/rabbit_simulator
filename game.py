@@ -10,11 +10,12 @@ from secrets import randbits
 import pygame
 
 import aiutante
-from azioni import celle_di, esegui
+from azioni import aggiorna_meteore, celle_di, esegui, esegui_comando_divino, prato_umido_attivo
 from strumenti import STRUMENTI_AIUTANTE
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASON_REGIONS, SEASONS, TICKS_PER_DAY,
-    DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, OLD_AGE_DAY, REGIONS,
+    SEASON_REGIONS, SEASONS, TICKS_PER_DAY,
+    DeathCause, ImpattoMeteora, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
 
@@ -51,7 +52,7 @@ SPEED_STEP_MS = 250
 SPEED_TRACK = pygame.Rect(CONTROLS_X + 7, 205, CONTROLS_WIDTH - 14, 6)
 SPEED_HITBOX = SPEED_TRACK.inflate(18, 24)
 COMMAND_BOX = pygame.Rect(CONTROLS_X, 768, CONTROLS_WIDTH, 30)
-COMMAND_LIMIT = 200
+COMMAND_LIMIT = 400
 FPS = 60
 # Elenco di font in ordine di preferenza: Segoe UI su Windows, DejaVu Sans/Liberation Sans su Linux.
 FONT_FAMILY = "segoeui, dejavusans, liberationsans, sans-serif"
@@ -75,7 +76,12 @@ TERRAIN_ASSETS = {
     Terrain.SHORT_GRASS: "erba.png",
     Terrain.BARREN: "terra.png",
     Terrain.WATER: "acqua.png",
+    Terrain.ICE: "acqua-ghiacciata.png",
 }
+ANIMAZIONI_EVENTI = {"tornado": (2, 4), "fuoco": (2, 4), "meteora": (3, 6)}
+LATO_FRAME_EVENTO = 64
+METEORA_FRAME_MS = 90
+METEORA_FRAME_VOLI = 3
 GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
 HELPER_LOG = Path(__file__).resolve().parent / "risultati" / "log_aiutante_gioco.jsonl"
 
@@ -87,6 +93,10 @@ def prepara_interprete(scelta: str, modello: str | None = None):
     Se l'LLM non è disponibile (manca la chiave o il pacchetto openai), il
     gioco usa la baseline a regole e lo dice nella barra laterale.
     """
+    if scelta == "ollama":
+        from sistema_llm import interpreta_locale
+
+        return (lambda comando: interpreta_locale(comando, modello)), "Ollama locale"
     if scelta == "llm":
         try:
             import sistema_llm
@@ -206,7 +216,7 @@ def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
 
 class Game:
     def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
-                 interprete=None, nome_interprete: str = "", aiuto=None):
+                 interprete=None, nome_interprete: str = "", aiuto=None, *, eventi_divini=False):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
@@ -215,6 +225,7 @@ class Game:
             interprete, nome_interprete = prepara_interprete("baseline")
         self.interprete = interprete
         self.nome_interprete = nome_interprete
+        self.eventi_divini = eventi_divini
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.command_focused = False
         self.in_attesa = None          # (mondo, comando, future) mentre l'interprete lavora
@@ -242,14 +253,15 @@ class Game:
         self.in_attesa = None
         if mondo is not self.world:
             return
-        self.messaggi = [f"> {comando}"]
+        self.messaggi = [] if self.eventi_divini else [f"> {comando}"]
         try:
             chiamate, testo = future.result()
         except Exception as errore:
             self.messaggi.append(f"Errore dell'interprete: {errore}")
             return
+        applica = esegui_comando_divino if self.eventi_divini else esegui
         for chiamata in chiamate:
-            esito = esegui(self.world, chiamata)
+            esito = applica(self.world, chiamata)
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
             self.messaggi.append(f"{prefisso} {esito['messaggio']}")
         if testo:
@@ -319,7 +331,6 @@ class Game:
         self.dragging_speed = False
         self.paused = False
         self.elapsed_ms = 0
-        self.season_banner_ms = SEASON_BANNER_MS
         self.season_animation_ms = 0
         self.season_preview_index = -1
         self.season_preview_ms = 0
@@ -373,7 +384,7 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
-        self.world.step()
+        self.world.step(avanza_meteore=False)
         if aiutante.e_il_turno(self.world) and not self.world.finished:
             self.turno_aiutante()
         # il gioco si ferma solo all'estinzione
@@ -463,9 +474,14 @@ class Game:
 
     def update(self, elapsed_ms: int):
         self.season_animation_ms += elapsed_ms
-        self.season_banner_ms = max(0, self.season_banner_ms - elapsed_ms)
         self.season_preview_ms = max(0, self.season_preview_ms - elapsed_ms)
-        self.applica_comando()   # anche in pausa: il comando cambia subito il mondo
+        morti = aggiorna_meteore(self.world, elapsed_ms)
+        if morti is not None:
+            self.messaggi.append(f"Impatto meteore · morti: {morti}")
+            if self.world.finished:
+                self.paused = True
+                self.elapsed_ms = 0
+        self.applica_comando()   # anche in pausa
         self.applica_aiuto()
         if self.paused:
             return
@@ -554,6 +570,11 @@ class View:
         self.zoom_key: tuple | None = None
         self.zoom_surface: pygame.Surface | None = None
         self.rabbit_sprites: dict[tuple[bool, tuple[int, int]], pygame.Surface] = {}
+        self.mondo_effetti: World | None = None
+        self.meteore_viste: set[ImpattoMeteora] = set()
+        self.meteore_animazioni: dict[ImpattoMeteora, int] = {}
+        self.lato_effetti = 0
+        self.effetti_ridimensionati: dict[tuple[str, int, int], pygame.Surface] = {}
         self.warning_region = None
         self.warning_surface = None
         self.season_layer = pygame.Surface(MAP_VIEW.size, pygame.SRCALPHA)
@@ -586,6 +607,14 @@ class View:
             )
             for tile, filename in TERRAIN_ASSETS.items()
         }
+        self.frames_eventi = {}
+        for nome, (colonne, numero_frame) in ANIMAZIONI_EVENTI.items():
+            foglio = pygame.image.load(ASSETS / f"{nome}.png").convert_alpha()
+            lato = LATO_FRAME_EVENTO
+            self.frames_eventi[nome] = tuple(
+                foglio.subsurface((indice % colonne * lato, indice // colonne * lato, lato, lato))
+                for indice in range(numero_frame)
+            )
         self.wet_sprites = {
             tile: self.terrain_sprites[tile].copy()
             for tile in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS)
@@ -624,10 +653,11 @@ class View:
             self.map_surface = pygame.Surface(size).convert()
             self.map_surface.fill(BACKGROUND)
             self.tall_grass = self.short_grass = 0
+            prato_umido = prato_umido_attivo(world)
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
                     sprite = self.terrain_sprites[tile]
-                    if (x, y) in world.wet_tiles:
+                    if (x, y) in prato_umido:
                         sprite = self.wet_sprites.get(tile, sprite)
                     self.map_surface.blit(sprite, (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
@@ -766,6 +796,78 @@ class View:
             pygame.draw.circle(self.screen, BACKGROUND,
                                (skull.x + round(6 * zoom), skull.y + round(3 * zoom)), eye)
 
+    def sprite_evento(self, nome: str, frame: int, dimensione: int) -> pygame.Surface:
+        chiave = nome, frame, dimensione
+        if chiave not in self.effetti_ridimensionati:
+            sprite = self.frames_eventi[nome][frame]
+            self.effetti_ridimensionati[chiave] = pygame.transform.scale(sprite, (dimensione, dimensione))
+        return self.effetti_ridimensionati[chiave]
+
+    def draw_meteora(self, impatto: ImpattoMeteora, camera: Camera, lato: int,
+                     frame: int, distanza: float = 0):
+        x, y = impatto.centro
+        sx, sy = camera.map_to_screen(x * CELL, y * CELL)
+        dimensione = (impatto.diametro + 1) * lato
+        sx -= distanza * 0.55
+        sy -= distanza
+        # Il punto d'impatto nel foglio è sotto il centro del fotogramma.
+        rect = pygame.Rect(round(sx - dimensione / 2), round(sy - dimensione * 0.78),
+                           dimensione, dimensione)
+        if rect.colliderect(MAP_VIEW):
+            self.screen.blit(self.sprite_evento("meteora", frame, dimensione), rect)
+
+    def draw_eventi_divini(self, world: World, camera: Camera, tempo_ms: int, avanzamento: float):
+        self.screen.set_clip(MAP_VIEW)
+        lato = max(2, round(CELL * camera.zoom))
+        if lato != self.lato_effetti:
+            self.effetti_ridimensionati.clear()
+            self.lato_effetti = lato
+
+        for x, y in world.fuoco_fine:
+            sx, sy = camera.map_to_screen((x + 0.5) * CELL, (y + 1) * CELL)
+            frame = (tempo_ms // 95 + x + y) % len(self.frames_eventi["fuoco"])
+            sprite = self.sprite_evento("fuoco", frame, lato + max(1, lato // 5))
+            self.screen.blit(sprite, sprite.get_rect(midbottom=(round(sx), round(sy + 1))))
+
+        for tratto in world.tratti_tornado:
+            x = pygame.math.lerp(tratto.inizio[0], tratto.fine[0], avanzamento)
+            y = pygame.math.lerp(tratto.inizio[1], tratto.fine[1], avanzamento)
+            centro = camera.map_to_screen(x * CELL, y * CELL)
+            frame = tempo_ms // 100 % len(self.frames_eventi["tornado"])
+            sprite = self.sprite_evento("tornado", frame, max(2, tratto.larghezza) * lato)
+            self.screen.blit(sprite, sprite.get_rect(center=tuple(map(round, centro))))
+
+        for meteora in world.meteore_in_volo:
+            progresso = 1 - meteora.millisecondi_rimasti / METEORA_VOLO_MS
+            frame = min(METEORA_FRAME_VOLI - 1, int(progresso * METEORA_FRAME_VOLI))
+            altezza = min(MAP_VIEW.height * 0.45, max(10 * lato, meteora.impatto.diametro * lato * 0.55))
+            self.draw_meteora(meteora.impatto, camera, lato, frame, altezza * (1 - progresso ** 1.8))
+
+        if self.mondo_effetti is not world:
+            self.mondo_effetti = world
+            self.meteore_viste.clear()
+            self.meteore_animazioni.clear()
+        self.meteore_viste.intersection_update(world.centri_meteore)
+        for impatto in world.centri_meteore:
+            if impatto not in self.meteore_viste:
+                self.meteore_viste.add(impatto)
+                self.meteore_animazioni[impatto] = tempo_ms
+        for impatto, inizio in list(self.meteore_animazioni.items()):
+            frame = METEORA_FRAME_VOLI + (tempo_ms - inizio) // METEORA_FRAME_MS
+            if frame >= len(self.frames_eventi["meteora"]):
+                del self.meteore_animazioni[impatto]
+                continue
+            self.draw_meteora(impatto, camera, lato, frame)
+
+        if world.ultima_ondata is not None and world.tick == world.ultima_ondata[0]:
+            _, regione, morti = world.ultima_ondata
+            titolo = f"Epidemia a {regione} · morti: {morti}"
+            testo = self.small.render(titolo, True, "#ffc2ed")
+            rect = testo.get_rect(topleft=(MAP_VIEW.left + 12, MAP_VIEW.top + 12))
+            pygame.draw.rect(self.screen, BACKGROUND, rect.inflate(12, 6), border_radius=4)
+            self.screen.blit(testo, rect)
+        self.screen.set_clip(None)
+
     def draw_sidebar(self, game: Game):
         world = game.world
         x = CONTROLS_X
@@ -868,11 +970,23 @@ class View:
             suggerimento = "attendi la risposta..." if attesa else "es. ripristina l’erba a nord"
             self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
 
-        righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
-        for i, riga in enumerate(righe[:2]):
-            colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
-                ACCENT if riga.startswith("Fatto") else TEXT)
-            self.text(riga, (x, 806 + 18 * i), colore, self.small)
+        if game.eventi_divini and game.messaggi:
+            righe = [r for messaggio in game.messaggi
+                     for r in a_capo(messaggio, self.small, MAP_VIEW.width - 36)]
+            altezza = self.small.get_linesize()
+            x_testo = MAP_VIEW.left + 10
+            y_testo = MAP_VIEW.bottom - 32 - altezza * len(righe)
+            larghezza = max(self.small.size(riga)[0] for riga in righe)
+            rect = pygame.Rect(x_testo - 5, y_testo - 3, larghezza + 10, altezza * len(righe) + 6)
+            pygame.draw.rect(self.screen, BACKGROUND, rect, border_radius=4)
+            for i, riga in enumerate(righe):
+                self.text(riga, (x_testo, y_testo + altezza * i), TEXT, self.small)
+        else:
+            righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
+            for i, riga in enumerate(righe[:2]):
+                colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
+                    ACCENT if riga.startswith("Fatto") else TEXT)
+                self.text(riga, (x, 806 + 18 * i), colore, self.small)
         # aiutante: 2 righe per il primo messaggio (il racconto), 1 per il secondo (l'effetto)
         righe = []
         for messaggio, massimo in zip(game.messaggi_aiutante, (2, 1)):
@@ -944,6 +1058,9 @@ class View:
         self.screen.set_clip(None)
         if season is not None:
             self.draw_season_particles(season, game.season_animation_ms / 1000)
+        avanzamento = min(1, game.elapsed_ms / game.tick_ms)
+        self.draw_eventi_divini(game.world, game.camera, game.season_animation_ms, avanzamento)
+        if season is not None:
             self.draw_season_banner(season, game.season_preview_ms, preview)
         self.draw_zoom_hint(game.camera)
         pygame.draw.rect(self.screen, CONTROL, SEASON_PREVIEW_BUTTON, border_radius=6)
@@ -966,12 +1083,13 @@ def main():
     )
     parser.add_argument("--log-events", action="store_true", help="mostra gli eventi nel terminale")
     parser.add_argument(
-        "--interprete", choices=("llm", "baseline"), default="baseline",
-        help="baseline a regole (predefinita) o LLM (serve GROQ_API_KEY nel .env)",
+        "--interprete", choices=("ollama", "llm", "baseline"), default="ollama",
+        help="ollama locale con eventi divini (predefinito), baseline a regole oppure llm con Groq",
     )
     parser.add_argument(
         "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
     )
+    parser.add_argument("--modello-locale", help="modello Ollama per i comandi divini")
     parser.add_argument(
         "--aiutante", choices=("llm", "regole", "nessuno"), default="regole",
         help="chi aiuta i conigli ogni 5 giorni: regole (predefinito), LLM con memoria o nessuno",
@@ -983,7 +1101,8 @@ def main():
     if options.log_events:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    interprete, nome_interprete = prepara_interprete(options.interprete, options.modello)
+    modello_chat = options.modello_locale if options.interprete == "ollama" else options.modello
+    interprete, nome_interprete = prepara_interprete(options.interprete, modello_chat)
     aiuto = prepara_aiutante(options.aiutante, options.modello)
     pygame.display.init()
     pygame.font.init()
@@ -993,7 +1112,8 @@ def main():
         pygame.display.set_caption("God Mode · Rabbit Simulator")
         pygame.key.stop_text_input()
         clock = pygame.time.Clock()
-        game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto)
+        game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto,
+                    eventi_divini=options.interprete == "ollama")
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)
@@ -1013,3 +1133,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

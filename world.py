@@ -44,6 +44,7 @@ SEASON_REGIONS = tuple(SEASON_START)
 WINTER_START_DAY = 2
 SPRING_START_DAY = WINTER_START_DAY + SEASON_DAYS
 EPIDEMIC_INTERVAL = 20
+METEORA_VOLO_MS = 900
 HUNGER_PER_TICK = 5
 WINTER_HUNGER_PER_TICK = 15
 FOOD_PER_MEAL = 30
@@ -67,6 +68,7 @@ class Terrain(Enum):
     SHORT_GRASS = "erba bassa"
     TALL_GRASS = "erba alta"
     WATER = "acqua"
+    ICE = "ghiaccio"
     BARREN = "terra sterile"
 
 
@@ -76,6 +78,9 @@ class DeathCause(Enum):
     OLD_AGE = "vecchiaia"
     DROWNING = "annegamento"
     EPIDEMIC = "epidemia"
+    FIRE = "fuoco"
+    TORNADO = "tornado"
+    METEOR = "meteore"
 
 
 @dataclass
@@ -111,6 +116,45 @@ class Rabbit:
 
 
 @dataclass
+class Tornado:
+    x: int
+    y: int
+    direzione: tuple[int, int]
+    larghezza: int
+    tick_rimasti: int
+    ferma_al_lago: bool
+    celle_colpite: set[tuple[int, int]] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class TrattoTornado:
+    inizio: tuple[float, float]
+    fine: tuple[float, float]
+    larghezza: int
+
+
+@dataclass(frozen=True, eq=False)
+class ImpattoMeteora:
+    x: int
+    y: int
+    diametro: int
+
+    @property
+    def centro(self) -> tuple[float, float]:
+        offset = 0.5 if self.diametro % 2 else 1.0
+        return self.x + offset, self.y + offset
+
+
+@dataclass
+class MeteoraInVolo:
+    impatto: ImpattoMeteora
+    area: set[tuple[int, int]]
+    durata_fuoco: int
+    evita_acqua: bool
+    millisecondi_rimasti: int = METEORA_VOLO_MS
+
+
+@dataclass
 class World:
     seed: int = 42
     survival: bool = False
@@ -131,6 +175,18 @@ class World:
     # carote sulla mappa (azioni.nascono_carote): rare, chi ne mangia una salta 5 passi di fame
     carote: set[tuple[int, int]] = field(init=False, default_factory=set)
     wet_tiles: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
+    acqua_iniziale: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
+    acqua_iniziale_alterata: set[tuple[int, int]] = field(init=False, default_factory=set)
+    ghiaccio_fine: dict[tuple[int, int], int] = field(init=False, default_factory=dict)
+    fuoco_fine: dict[tuple[int, int], int] = field(init=False, default_factory=dict)
+    tornado_attivi: list[Tornado] = field(init=False, default_factory=list)
+    scia_tornado: set[tuple[int, int]] = field(init=False, default_factory=set)
+    tratti_tornado: list[TrattoTornado] = field(init=False, default_factory=list)
+    impatti_meteore: set[tuple[int, int]] = field(init=False, default_factory=set)
+    meteore_in_volo: list[MeteoraInVolo] = field(init=False, default_factory=list)
+    centri_meteore: deque[ImpattoMeteora] = field(init=False, default_factory=lambda: deque(maxlen=32))
+    ondate_epidemia: list[tuple[int, str, str, bool]] = field(init=False, default_factory=list)
+    ultima_ondata: tuple[int, str, int] | None = field(init=False, default=None)
     last_restore_day: int | None = field(init=False, default=None)
     epidemic_region: str | None = field(init=False, default=None)
     last_epidemic: tuple[int, str, int] | None = field(init=False, default=None)
@@ -167,14 +223,17 @@ class World:
 
         cx, cy = self.width // 2, self.height // 2
         wet_shore = set()
+        acqua = set()
         for y in range(cy - 12, cy + 13):
             for x in range(cx - 17, cx + 18):
                 dx, dy = x - cx, y - cy
                 if (dx / 12) ** 2 + (dy / 8) ** 2 <= 1:
                     self.tiles[y][x] = Terrain.WATER
+                    acqua.add((x, y))
                 elif (dx / 17) ** 2 + (dy / 12) ** 2 <= 1:
                     wet_shore.add((x, y))
         self.wet_tiles = frozenset(wet_shore)
+        self.acqua_iniziale = frozenset(acqua)
 
         pasture_left = (self.width - STARTING_PASTURE_WIDTH) // 2
         pasture = [
@@ -246,6 +305,9 @@ class World:
         if self.tiles[y][x] is not Terrain.WATER:
             self.tiles[y][x] = Terrain.WATER
             self.terrain_version += 1
+        self.ghiaccio_fine.pop((x, y), None)
+        self.acqua_iniziale_alterata.discard((x, y))
+        self.fuoco_fine.pop((x, y), None)
         survivors = []
         for rabbit in self.rabbits:
             if rabbit.position == (x, y):
@@ -286,7 +348,7 @@ class World:
         return (
             self.in_bounds(x, y)
             and (x, y) not in occupied
-            and self.tiles[y][x] is not Terrain.WATER
+            and self.tiles[y][x] not in (Terrain.WATER, Terrain.ICE)
         )
 
     def try_move(self, rabbit: Rabbit, occupied: set[tuple[int, int]], direction: int,
@@ -516,14 +578,17 @@ class World:
                 del self.meteo_fine[region]
                 logger.info("tick %d · meteo di nuovo normale a %s", self.tick, region)
 
-    def step(self):
-        from azioni import consumo_fame
+    def step(self, *, avanza_meteore=True):
+        from azioni import aggiorna_eventi, aggiorna_meteore, colpisci_conigli, consumo_fame
 
         if self.finished:
             return
 
         self.tick += 1
         self.expire_weather()
+        aggiorna_eventi(self)
+        if avanza_meteore:
+            aggiorna_meteore(self, METEORA_VOLO_MS)
         dawn = self.tick % TICKS_PER_DAY == 0
         if self.survival and dawn:
             self.update_survival_events()
@@ -568,3 +633,4 @@ class World:
                 continue
             survivors.append(rabbit)
         self.rabbits = survivors + newborns
+        colpisci_conigli(self, self.fuoco_fine, DeathCause.FIRE)

@@ -40,7 +40,7 @@ La partita parte due giorni prima dell'inverno. Per superare la sfida, porta la 
 - **Stagioni ed epidemie.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. L'epidemia si verifica ogni 20 giorni del calendario stagionale. La prima cade al giorno 8 della sfida, perché l'autunno è già iniziato quando prendi il controllo. Un giorno prima viene evidenziata la regione a rischio. Il giorno dell'epidemia, ogni coniglio che si trova lì ha il 50% di probabilità di morire.
 - **Comandi.** Scrivi, per esempio, **Ripristina l'erba a nord** oppure **Fai piovere al centro** e premi **Invio**. Puoi ripristinare l'erba in una sola regione al giorno, a partire da ogni alba. Un comando che non trova erba bassa lascia disponibile l'intervento. Puoi chiedere pioggia o il ritorno al meteo normale.
 
-Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
+Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
 
 Usa la barra **Velocità** in alto per cambiare il ritmo durante la partita. Verso destra i tick scorrono più in fretta. La barra regola la durata da 5 a 0,25 secondi per tick.
 
@@ -68,6 +68,38 @@ A ogni nuova partita viene estratto un seme, che cambia disposizione iniziale e 
 - Di giorno i conigli cercano l'erba alta raggiungibile più vicina. Chi è bloccato riprova una volta. Durante la notte i conigli dormono e continuano a consumare le riserve di cibo.
 - La cella del cucciolo è scelta a caso tra le celle ortogonali adiacenti e libere. Una nascita costa 40 punti di cibo al genitore e il cucciolo agisce dal tick successivo.
 - Quando un coniglio mangia, la cella passa da erba alta a erba bassa e può ricrescere all'alba. La simulazione si ferma all'estinzione.
+
+## Eventi divini con Ollama locale
+
+Con il servizio Ollama in esecuzione, avvia il gioco normalmente. La chat usa
+`qwen2.5:3b-instruct-q4_K_M` per interpretare i comandi sul tuo PC. Se il modello
+manca, scaricalo con `ollama pull qwen2.5:3b-instruct-q4_K_M`.
+
+~~~bash
+.venv/bin/python game.py
+~~~
+
+Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
+un altro modello già installato, aggiungi `--modello-locale NOME`.
+
+Scrivi nel campo **Comando divino**, indica la regione e premi **Invio**. Otto
+tick equivalgono a un giorno. La mappa mostra l'evento e il riepilogo dei
+parametri usati dal motore.
+
+| Evento | Esempio di comando | Limiti |
+| --- | --- | --- |
+| Tornado | «Tornado da nord verso est, largo 3 celle, fermati al lago.» | 16 tick, 7 celle di larghezza, fino a 48 celle di percorso. |
+| Fuoco | «Brucia una striscia verso est a nord per 6 tick, risparmia la riva.» | 8 tick, raggio di 5 celle. |
+| Meteore | «Fai cadere una meteora da 15 × 15 tile al centro.» | 3 impatti circolari, fino a 15 tile di diametro e 8 tick di fiamme ciascuno. |
+| Epidemia | «Epidemia lieve a nord in due ondate, risparmiando il letargo.» | 3 ondate distanziate di un giorno, in una regione. |
+| Ghiaccio | «Congela la metà nord del lago centrale per due giorni.» | 5 giorni e 400 celle in un singolo specchio d'acqua. |
+
+Tornado, fiamme e impatti sono letali per i conigli nelle celle colpite. Le
+meteore scendono in diagonale per circa un secondo prima di colpire. La regione
+indica dove cade il centro, quindi il cratere può estendersi anche oltre la
+regione indicata. All'impatto, acqua e ghiaccio diventano terra sterile, a meno
+che il comando chieda di evitare l'acqua. Il ghiaccio sospende la ricrescita
+accelerata lungo le rive finché l'acqua è congelata.
 
 ## Test del motore
 

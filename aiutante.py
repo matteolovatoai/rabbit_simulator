@@ -11,7 +11,7 @@ Cinque aiutanti, tutti con la stessa firma `aiutante(world, memoria) -> [chiamat
 - a_caso    azione e regione a caso fra quelle ammesse
 - regole    la baseline: se c'è inverno o siccità dove ci sono conigli, meteo
             normale nella più popolata di quelle regioni; nella stagione
-            invernale, letargo nella più popolata; altrimenti un lago
+            invernale, letargo nella più popolata; altrimenti sorgenti
             nella regione più popolata senza acqua; se hanno tutte acqua,
             pioggia nella più popolata
 - llm       un LLM (Groq) che legge lo stato del mondo e chiama uno strumento
@@ -122,18 +122,23 @@ def regole(world, memoria=None):
     senza_acqua = [r for r in abitate if s[r]["acqua_pct"] == 0]
     if senza_acqua:
         r = max(senza_acqua, key=lambda r: s[r]["conigli"])
-        return [{"tool": "crea_acqua", "args": {"forma": "lago", "regione": r}}]
+        return [{"tool": "crea_acqua", "args": {"forma": "sorgenti", "regione": r}}]
     r = max(abitate, key=lambda r: s[r]["conigli"])
     return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": r}}]
 
 
 DESCRIZIONI = {
-    "crea_acqua": "Crea acqua nella regione. lago: un cerchio di raggio 10 celle in un punto a "
-                  "caso della regione. fiume: una striscia larga 5 celle che attraversa la "
-                  "regione. Vicino all'acqua l'erba ricresce in fretta; i conigli che si trovano "
-                  "dove nasce l'acqua annegano.",
+    "crea_acqua": "Crea acqua nella regione. sorgenti: 6 celle d'acqua singole sparse nella "
+                  "regione, ognuna con un prato intorno; non bloccano i conigli e li fanno "
+                  "spargere. lago: un cerchio di raggio 10 celle in un punto a caso. fiume: una "
+                  "striscia larga 5 celle che attraversa la regione e i conigli non possono "
+                  "attraversare. Vicino all'acqua l'erba ricresce in fretta; i conigli che si "
+                  "trovano dove nasce l'acqua annegano.",
     "cambia_meteo": "Cambia il meteo della regione per 5 giorni. pioggia: l'erba ricresce il "
                     "doppio. normale: toglie subito siccità o inverno.",
+    "concime": "Per 5 giorni l'erba bassa di tutta la regione ricresce anche lontano "
+               "dall'acqua: ogni giorno il 5% torna alta (meno d'inverno). Non annega nessuno "
+               "e non blocca i conigli.",
     "letargo": "Per 5 giorni i conigli della regione stanno nelle tane e consumano solo il 40% "
                "del cibo. Serve a passare l'inverno, quando l'erba non ricresce.",
 }
@@ -155,6 +160,9 @@ torna alta con probabilità {round(PROBABILITA_RIVA * 100)}%.
 - La ricrescita raddoppia con la pioggia, scende a un terzo con la siccità, si ferma con \
 l'inverno; cambia anche con la stagione.
 - L'acqua non si attraversa e non si toglie: i conigli devono arrivarci a piedi.
+- Il concime fa ricrescere un po' d'erba (5% al giorno) in tutta una regione per 5 giorni, \
+anche lontano dall'acqua.
+- Il fiume ha dei guadi ogni 16 celle: i conigli lo attraversano lì.
 - In letargo i conigli di una regione consumano il 40% del cibo per 5 giorni: conviene \
 quando l'erba non basta (inverno). Costa il turno: in quel turno niente acqua né pioggia.
 - Con abbastanza cibo i conigli si riproducono.

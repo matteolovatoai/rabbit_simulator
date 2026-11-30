@@ -9,8 +9,8 @@ import pygame
 
 from azioni import esegui
 from world import (
-    DAYLIGHT_TICKS, MAP_SIZE, OLD_AGE_DAY, REGIONS, TICKS_PER_DAY,
-    DeathCause, Rabbit, Terrain, World, calendar_time, daily_mortality_risk,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, TICKS_PER_DAY,
+    DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
 
@@ -429,7 +429,10 @@ class View:
         self.text("Morti", (x, 460), SUBTLE)
         for i, cause in enumerate((DeathCause.HUNGER, DeathCause.ILLNESS,
                                    DeathCause.OLD_AGE, DeathCause.EPIDEMIC)):
-            self.text(cause.value.capitalize(), (x, 486 + 18 * i), TEXT, self.small)
+            label = cause.value.capitalize()
+            if cause is DeathCause.ILLNESS:
+                label = f"{label} ({ILLNESS_RISK}% al giorno)"
+            self.text(label, (x, 486 + 18 * i), TEXT, self.small)
             self.text(str(world.deaths[cause]), (x + 189, 486 + 18 * i), TEXT, self.small)
 
         pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
@@ -442,12 +445,12 @@ class View:
         else:
             born_day, born_tick = calendar_time(rabbit.born_at)
             life_day = rabbit.life_day(world.tick)
-            next_check_day = life_day + (rabbit.age(world.tick) > 0)
-            next_risk = daily_mortality_risk(next_check_day)
+            next_check_day = max(OLD_AGE_DAY, life_day + 1)
+            next_risk = old_age_risk(next_check_day)
             self.text(f"Coniglio {rabbit.id}  ·  ({rabbit.x}, {rabbit.y})", (x, 578), ACCENT)
             self.text(f"Giorno di vita {life_day}", (x, 605))
             self.text(f"Nascita  ·  Giorno {born_day}, tick {born_tick}", (x, 630), SUBTLE, self.small)
-            self.text(f"Rischio al giorno {next_check_day}  ·  {next_risk}%", (x, 651), SUBTLE, self.small)
+            self.text(f"Vecchiaia al giorno {next_check_day}  ·  {next_risk}%", (x, 651), SUBTLE, self.small)
             self.text(f"Cibo {rabbit.food}/100  ·  Pasti {rabbit.meals}", (x, 679))
             pygame.draw.rect(self.screen, BACKGROUND, (x, 705, 252, 7), border_radius=3)
             pygame.draw.rect(self.screen, ACCENT, (x, 705, round(252 * rabbit.food / 100), 7),

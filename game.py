@@ -13,7 +13,7 @@ import aiutante
 from azioni import celle_di, esegui
 from strumenti import STRUMENTI_AIUTANTE
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASONS, SPRING_START_DAY, TICKS_PER_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASON_REGIONS, SEASONS, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -371,14 +371,10 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
-        previous_season = self.world.season
         self.world.step()
-        if self.world.season != previous_season:
-            self.season_banner_ms = SEASON_BANNER_MS
         if aiutante.e_il_turno(self.world) and not self.world.finished:
             self.turno_aiutante()
-        # all'arrivo della primavera l'esito della sfida si vede nella barra
-        # laterale, ma il gioco non si mette più in pausa: si ferma solo all'estinzione
+        # il gioco si ferma solo all'estinzione
         if self.world.finished:
             self.paused = True
             self.elapsed_ms = 0
@@ -610,7 +606,7 @@ class View:
         self.screen.blit(font.render(text, True, color), position)
 
     def draw_terrain(self, world: World, camera: Camera):
-        state = (world.terrain_version, world.daylight)
+        state = (world.terrain_version, world.daylight, world.season_rotation)
         if self.map_world is not world or self.map_state != state:
             size = (world.width * CELL, world.height * CELL)
             self.map_surface = pygame.Surface(size).convert()
@@ -622,8 +618,21 @@ class View:
                     if (x, y) in world.wet_tiles:
                         sprite = self.wet_sprites.get(tile, sprite)
                     self.map_surface.blit(sprite, (x * CELL, y * CELL))
+                    if (x, y) in world.tane:   # tana: un buco scuro sulla cella
+                        pygame.draw.circle(self.map_surface, (74, 52, 36),
+                                           (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2 - 1)
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
+            # ogni regione esterna è velata dal colore della sua stagione; il centro no
+            velo = pygame.Surface(size, pygame.SRCALPHA)
+            for regione in SEASON_REGIONS:
+                stagione = world.season_of(regione)
+                if stagione is None:
+                    continue
+                colore = (*SEASON_STYLES[stagione][0], 38)
+                for x, y in celle_di(regione, world.width):
+                    velo.fill(colore, (x * CELL, y * CELL, CELL, CELL))
+            self.map_surface.blit(velo, (0, 0))
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
@@ -732,25 +741,19 @@ class View:
         phase = "Luce" if world.daylight else "Notte"
         self.text(f"Giorno {day}  ·  {phase}", (x, 234), ACCENT, self.title)
         unit = "giorno" if world.days_until_season == 1 else "giorni"
-        season = world.season
-        self.text(season, (x, 268), SEASON_STYLES[season][0], self.small)
-        self.text(f" · {world.next_season} tra {world.days_until_season} {unit}",
-                  (x + self.small.size(season)[0], 268), TEXT, self.small)
+        self.text(f"Le stagioni ruotano tra {world.days_until_season} {unit}", (x, 268), TEXT, self.small)
         if world.epidemic_region is not None:
             self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
                       (x, 290), WARNING, self.small)
         elif world.last_epidemic is not None and world.last_epidemic[0] == world.day:
             _, region, count = world.last_epidemic
             self.text(f"Epidemia a {region} · morti: {count}", (x, 290), WARNING, self.small)
-        if world.challenge_won is None:
-            self.text(f"Traguardo: primavera al giorno {SPRING_START_DAY + 1}", (x, 312), TEXT, self.small)
-            self.text(f"Nascite invernali: {world.winter_births} / 1", (x, 332), TEXT, self.small)
-        else:
-            result = "Sfida superata" if world.challenge_won else "Sfida fallita"
-            self.text(f"{result} · Nascite invernali: {world.winter_births}", (x, 312),
-                      ACCENT if world.challenge_won else RED, self.small)
-            if game.paused and not world.finished:
-                self.text("F2 per continuare · F5 per riprovare", (x, 332), SUBTLE, self.small)
+        if world.survival:   # la stagione di ogni regione, nel suo colore
+            for riga, regioni in enumerate((("nord", "est"), ("sud", "ovest"))):
+                for colonna, regione in enumerate(regioni):
+                    stagione = world.season_of(regione)
+                    self.text(f"{regione.capitalize()} {stagione}", (x + 150 * colonna, 312 + 20 * riga),
+                              SEASON_STYLES[stagione][0], self.small)
         for index in range(TICKS_PER_DAY):
             rect = pygame.Rect(x + index * 32, 354, 28, 20)
             color = "#496944" if index < DAYLIGHT_TICKS else "#384b68"
@@ -894,8 +897,9 @@ class View:
         self.screen.fill(BACKGROUND)
         self.draw_terrain(game.world, game.camera)
         preview = game.season_preview_ms > 0
-        season = SEASONS[game.season_preview_index] if preview else game.world.season
-        self.screen.blit(self.season_tints[season], MAP_VIEW.topleft)
+        season = SEASONS[game.season_preview_index] if preview else None
+        if season is not None:   # l'anteprima mostra una stagione su tutta la mappa
+            self.screen.blit(self.season_tints[season], MAP_VIEW.topleft)
         map_clip = MAP_VIEW.copy()
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
@@ -903,13 +907,12 @@ class View:
         for rabbit in game.world.rabbits:
             self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)
         self.screen.set_clip(None)
-        self.draw_season_particles(season, game.season_animation_ms / 1000)
-        remaining = game.season_preview_ms if preview else game.season_banner_ms
-        if remaining:
-            self.draw_season_banner(season, remaining, preview)
+        if season is not None:
+            self.draw_season_particles(season, game.season_animation_ms / 1000)
+            self.draw_season_banner(season, game.season_preview_ms, preview)
         self.draw_zoom_hint(game.camera)
         pygame.draw.rect(self.screen, CONTROL, SEASON_PREVIEW_BUTTON, border_radius=6)
-        pygame.draw.rect(self.screen, SEASON_STYLES[season][0] if preview else "#40515c",
+        pygame.draw.rect(self.screen, SEASON_STYLES[season][0] if season else "#40515c",
                          SEASON_PREVIEW_BUTTON, width=1, border_radius=6)
         label = "Stagione successiva" if preview else "Anteprima stagioni"
         text = self.small.render(label, True, TEXT)

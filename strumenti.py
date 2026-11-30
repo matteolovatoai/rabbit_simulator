@@ -26,6 +26,7 @@ STRUMENTI_AIUTANTE = {
     "cambia_meteo": {"evento": ["pioggia", "normale"], "regione": REGIONI_AIUTANTE},
     "letargo": {"regione": REGIONI_AIUTANTE},
     "concime": {"regione": REGIONI_AIUTANTE},
+    "scava_tane": {"regione": REGIONI_AIUTANTE},
 }
 
 STRUMENTI_PARTITA = {

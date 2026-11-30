@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from azioni import esegui
 from baseline import interpreta
-from world import MATURE_AGE, DeathCause, Terrain, World, calendar_time
+from world import HUNGRY_FOOD, MATURE_AGE, DeathCause, Terrain, World, calendar_time
 
 
 class WorldTests(unittest.TestCase):
@@ -40,6 +40,8 @@ class WorldTests(unittest.TestCase):
                     self.assertGreaterEqual(abs(first.x - second.x) + abs(first.y - second.y), 10)
 
                 initial_distances = {rabbit.id: steps_to_edge(rabbit) for rabbit in world.rabbits}
+                for rabbit in world.rabbits:   # chi è sazio gira (HUNGRY_FOOD): qui hanno fame
+                    rabbit.food = HUNGRY_FOOD - 1
                 with patch.object(world.rng, "random", return_value=0.5):
                     world.step()
                 self.assertEqual(len(world.rabbits), 5)
@@ -340,10 +342,73 @@ class WorldTests(unittest.TestCase):
         rabbit.food = DISPERSAL_MIN_FOOD - 1                 # con fame torna a cercare erba
         self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
         rabbit.food = 100
+        rabbit.x, rabbit.y = 10, 64                          # a ovest, che all'inizio è in inverno
         world.tick = 3 * 8                                   # d'inverno resta nella tana
         rabbit.born_at = world.tick - MATURE_AGE
-        self.assertEqual(world.season, "Inverno")
+        self.assertEqual(world.season_of("ovest"), "Inverno")
         self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
+
+    def test_burrows_stop_hunger_and_draw_rabbits_in_winter(self):
+        from azioni import consumo_fame, esegui
+        from strumenti import STRUMENTI_AIUTANTE
+        world = World(survival=True)
+        world.tick = 15 * 8                                  # inverno al nord, di giorno
+        self.assertEqual(world.season_of("nord"), "Inverno")
+        rabbit = world.new_rabbit(60, 30)
+        world.rabbits = [rabbit]
+        esito = esegui(world, {"tool": "scava_tane", "args": {"regione": "nord"}}, STRUMENTI_AIUTANTE)
+        self.assertTrue(esito["eseguita"])
+        self.assertEqual(len(world.tane), 49)
+        lontano = min(abs(x - 60) + abs(y - 30) for x, y in world.tane)
+        for _ in range(lontano):
+            world.daytime_actions([rabbit], {rabbit.position})
+            if rabbit.position in world.tane:
+                break
+        self.assertIn(rabbit.position, world.tane)           # d'inverno va nella tana
+        self.assertEqual(consumo_fame(world, rabbit), 0)     # e lì non consuma cibo
+        posizione = rabbit.position
+        world.tiles[posizione[1]][posizione[0]] = Terrain.TALL_GRASS
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.position, posizione)         # ci resta, senza mangiare
+        self.assertEqual(rabbit.meals, 0)
+        world.tick = 30 * 8                                  # in primavera esce
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.meals, 1)
+
+    def test_grass_circles_appear_in_the_challenge_only(self):
+        from azioni import ricrescita_sparsa
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        world.tick = 30 * 8                                  # primavera al nord
+        with patch("azioni.CERCHI_ERBA", 20):
+            nate = ricrescita_sparsa(world)
+        self.assertGreater(nate, 0)
+        alte = {(x, y) for y in range(world.height) for x in range(world.width)
+                if world.tiles[y][x] is Terrain.TALL_GRASS}
+        self.assertEqual(len(alte), nate)
+        x, y = next(iter(alte))   # ogni cella alta ha intorno altre celle alte del suo cerchio
+        vicine = sum((x + dx, y + dy) in alte for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+        self.assertGreater(vicine, 1)
+
+    def test_three_urges_escape_winter_eat_and_wander(self):
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        # all'inizio l'ovest è in inverno: chi è lì scappa verso una regione migliore
+        rabbit = world.new_rabbit(10, 64)
+        world.rabbits = [rabbit]
+        self.assertTrue(world.winter_coming(10, 64))
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.position, (12, 64))          # 2 celle verso est: va al sud, in primavera
+        # al nord (autunno) un coniglio sazio gira, uno affamato va verso l'erba
+        sazio = world.new_rabbit(64, 20)
+        world.tiles[20][70] = Terrain.TALL_GRASS
+        world.rabbits = [sazio]
+        with patch.object(world.rng, "randrange", return_value=3):   # gira verso ovest
+            world.daytime_actions([sazio], {sazio.position})
+        self.assertEqual(sazio.position, (63, 20))
+        sazio.food = HUNGRY_FOOD - 1
+        world.daytime_actions([sazio], {sazio.position})
+        self.assertEqual(sazio.position, (64, 20))           # con fame torna verso l'erba a est
 
     def test_grass_regrows_fast_only_near_water(self):
         from azioni import RAGGIO_RIVA, celle_di_riva, ricrescita_riva
@@ -442,26 +507,30 @@ class WorldTests(unittest.TestCase):
 
     def test_seasons_and_wet_meadow_affect_dawn_regrowth(self):
         world = World(survival=True)
-        self.assertEqual((world.season, world.next_season, world.days_until_season),
-                         ("Autunno", "Inverno", 2))
-        world.tick = 2 * 8
-        self.assertEqual((world.season, world.days_until_season), ("Inverno", 15))
+        self.assertEqual([world.season_of(r) for r in ("nord", "est", "sud", "ovest", "centro")],
+                         ["Autunno", "Estate", "Primavera", "Inverno", None])
+        self.assertEqual(world.days_until_season, 15)
+        world.tick = 15 * 8                                  # prima rotazione, in senso orario
+        self.assertEqual([world.season_of(r) for r in ("nord", "est", "sud", "ovest")],
+                         ["Inverno", "Autunno", "Estate", "Primavera"])
+        self.assertEqual((world.season_factor("nord"), world.season_factor("centro")), (0.2, 1.0))
 
         world.tiles = [[Terrain.BARREN] * world.width for _ in range(world.height)]
         wet_x, wet_y = next(iter(world.wet_tiles))
         world.tiles[wet_y][wet_x] = Terrain.SHORT_GRASS
         world.tiles[9][9] = Terrain.SHORT_GRASS
-        # qui si prova l'estrazione pesata: l'erba sparsa (azioni.ricrescita_sparsa) è spenta
-        with patch.object(world.rng, "random", return_value=0.5), patch("azioni.ERBA_SPARSA", 0):
-            self.assertEqual(world.grass_season_factor, 0.2)
+        # qui si prova l'estrazione pesata: i cerchi d'erba (azioni.ricrescita_sparsa) sono spenti
+        # e ricresce una cella sola; (9, 9) è al nord, in inverno, la riva umida al centro
+        with patch.object(world.rng, "random", return_value=0.5), patch("azioni.CERCHI_ERBA", 0), \
+                patch("azioni.GRASS_REGROWTH", 1):
             world.regrow_grass()
         self.assertIs(world.tiles[wet_y][wet_x], Terrain.TALL_GRASS)
         self.assertIs(world.tiles[9][9], Terrain.SHORT_GRASS)
         self.assertIs(world.tiles[41][64], Terrain.BARREN)
 
-        world.tick = 17 * 8
-        self.assertEqual((world.season, world.days_until_season), ("Primavera", 15))
-        self.assertGreater(world.grass_season_factor, 1)
+        world.tick = 30 * 8
+        self.assertEqual((world.season_of("nord"), world.days_until_season), ("Primavera", 15))
+        self.assertGreater(world.season_factor("nord"), 1)
 
     def test_survival_epidemic_warns_one_day_before_affecting_only_the_target_region(self):
         world = World(survival=True)
@@ -483,18 +552,6 @@ class WorldTests(unittest.TestCase):
                     self.assertEqual(world.last_epidemic, (day + 1, "nord", 2))
                     self.assertEqual(world.rabbits, [center])
         self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 4)
-
-    def test_survival_challenge_can_be_won_with_a_regional_intervention(self):
-        world = World(123, survival=True)
-        restore, = interpreta("Ripristina l'erba a nord")
-        self.assertTrue(esegui(world, restore)["eseguita"])
-        for _ in range(17 * 8):
-            world.step()
-        self.assertIs(world.challenge_won, True)
-        self.assertEqual(world.season, "Primavera")
-        self.assertGreater(world.winter_births, 0)
-        self.assertIsNotNone(world.last_epidemic)
-        self.assertTrue(world.rabbits)
 
     def test_reproducible_runs_and_unique_occupation(self):
         for seed in (1, 42, 123):

@@ -28,6 +28,36 @@ INITIAL_DISTANCE = 10
 STARTING_PASTURE_WIDTH = 42
 STARTING_PASTURE_HEIGHT = 18
 STARTING_PASTURE_TOP = 18
+# Posizioni scelte una volta sola, indipendenti dal seme della partita.
+MOUNTAIN_ORIGINS = ((13, 43), (88, 36), (55, 87))
+# Sagoma dello sprite trasparente ridotta alla risoluzione delle celle.
+MOUNTAIN_MASK = (
+    ".............##...............",
+    "............####..............",
+    "............#####.............",
+    "...........######.............",
+    "...........#######............",
+    "..........#########...........",
+    "..........#########...........",
+    ".........##########...........",
+    "........############..##......",
+    "........#################.....",
+    ".......##################.....",
+    ".......###################....",
+    "......####################....",
+    ".....#####################....",
+    ".....######################...",
+    "....#######################...",
+    "....########################..",
+    "...#########################..",
+    "..###########################.",
+    "..###########################.",
+    ".#############################",
+    "##############################",
+    ".##########################...",
+    ".....###################......",
+)
+MOUNTAIN_SIZE = (len(MOUNTAIN_MASK[0]), len(MOUNTAIN_MASK))
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
@@ -70,6 +100,7 @@ class Terrain(Enum):
     WATER = "acqua"
     ICE = "ghiaccio"
     BARREN = "terra sterile"
+    MOUNTAIN = "montagna"
 
 
 class DeathCause(Enum):
@@ -174,6 +205,7 @@ class World:
     tane: set[tuple[int, int]] = field(init=False, default_factory=set)
     # carote sulla mappa (azioni.nascono_carote): rare, chi ne mangia una salta 5 passi di fame
     carote: set[tuple[int, int]] = field(init=False, default_factory=set)
+    mountains: tuple[tuple[int, int], ...] = field(init=False, default=())
     wet_tiles: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
     acqua_iniziale: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
     acqua_iniziale_alterata: set[tuple[int, int]] = field(init=False, default_factory=set)
@@ -243,6 +275,12 @@ class World:
         ]
         for x, y in pasture:
             self.tiles[y][x] = Terrain.SHORT_GRASS
+        self.mountains = MOUNTAIN_ORIGINS
+        for left, top in self.mountains:
+            for dy, row in enumerate(MOUNTAIN_MASK):
+                for dx, cell in enumerate(row):
+                    if cell == "#":
+                        self.tiles[top + dy][left + dx] = Terrain.MOUNTAIN
         return pasture
 
     @property
@@ -298,11 +336,15 @@ class World:
     def in_bounds(self, x: int, y: int) -> bool:
         return 0 <= x < self.width and 0 <= y < self.height
 
-    def set_water(self, x: int, y: int):
-        """Aggiornamento del terreno da parte del motore."""
+    def set_water(self, x: int, y: int) -> bool:
+        """Allaga la cella e restituisce True se è stata creata nuova acqua."""
         if not self.in_bounds(x, y):
             raise ValueError("Cella fuori dalla mappa.")
-        if self.tiles[y][x] is not Terrain.WATER:
+        terrain = self.tiles[y][x]
+        if terrain is Terrain.MOUNTAIN:
+            return False
+        created = terrain is not Terrain.WATER
+        if created:
             self.tiles[y][x] = Terrain.WATER
             self.terrain_version += 1
         self.ghiaccio_fine.pop((x, y), None)
@@ -315,6 +357,7 @@ class World:
             else:
                 survivors.append(rabbit)
         self.rabbits = survivors
+        return created
 
     def record_death(self, rabbit: Rabbit, cause: DeathCause):
         self.deaths[cause] += 1
@@ -348,7 +391,7 @@ class World:
         return (
             self.in_bounds(x, y)
             and (x, y) not in occupied
-            and self.tiles[y][x] not in (Terrain.WATER, Terrain.ICE)
+            and self.tiles[y][x] not in (Terrain.WATER, Terrain.ICE, Terrain.MOUNTAIN)
         )
 
     def try_move(self, rabbit: Rabbit, occupied: set[tuple[int, int]], direction: int,
@@ -373,7 +416,7 @@ class World:
                                occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
         """Direzione e distanza verso la cella d'erba alta più vicina.
 
-        Cerca in ampiezza sulle quattro direzioni, evitando acqua, bordi e celle
+        Cerca in ampiezza sulle quattro direzioni, evitando acqua, montagne, bordi e celle
         occupate. Restituisce (direzione, distanza) oppure None se non esiste
         erba raggiungibile. La cella del coniglio non è mai un bersaglio.
         """

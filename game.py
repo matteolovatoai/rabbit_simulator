@@ -13,8 +13,8 @@ import aiutante
 from azioni import aggiorna_meteore, celle_di, esegui, esegui_comando_divino, prato_umido_attivo
 from strumenti import STRUMENTI_AIUTANTE
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, OLD_AGE_DAY, REGIONS,
-    SEASON_REGIONS, SEASONS, TICKS_PER_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, MOUNTAIN_SIZE,
+    OLD_AGE_DAY, REGIONS, SEASON_REGIONS, SEASONS, TICKS_PER_DAY,
     DeathCause, ImpattoMeteora, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -615,6 +615,11 @@ class View:
                 foglio.subsurface((indice % colonne * lato, indice // colonne * lato, lato, lato))
                 for indice in range(numero_frame)
             )
+        mountain = pygame.image.load(ASSETS / "montagna").convert_alpha()
+        self.mountain_sprite = pygame.transform.smoothscale(
+            mountain.subsurface(mountain.get_bounding_rect(min_alpha=96)),
+            tuple(cells * CELL for cells in MOUNTAIN_SIZE),
+        )
         self.wet_sprites = {
             tile: self.terrain_sprites[tile].copy()
             for tile in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS)
@@ -656,12 +661,15 @@ class View:
             prato_umido = prato_umido_attivo(world)
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
-                    sprite = self.terrain_sprites[tile]
+                    base = Terrain.SHORT_GRASS if tile is Terrain.MOUNTAIN else tile
+                    sprite = self.terrain_sprites[base]
                     if (x, y) in prato_umido:
                         sprite = self.wet_sprites.get(tile, sprite)
                     self.map_surface.blit(sprite, (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
+            for x, y in world.mountains:
+                self.map_surface.blit(self.mountain_sprite, (x * CELL, y * CELL))
             # ogni regione esterna è velata dal colore della sua stagione; il centro no
             velo = pygame.Surface(size, pygame.SRCALPHA)
             for regione in SEASON_REGIONS:

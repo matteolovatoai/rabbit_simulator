@@ -318,6 +318,62 @@ class WorldTests(unittest.TestCase):
         world.tick = world.concime_fine["sud"] + 1
         self.assertEqual(ricrescita_concime(world), 0)
 
+    def test_mountains_are_large_fixed_and_outside_the_starting_pasture(self):
+        first, second = World(42, survival=True), World(123, survival=True)
+
+        def mountain_tiles(world):
+            return {(x, y) for y, row in enumerate(world.tiles) for x, tile in enumerate(row)
+                    if tile is Terrain.MOUNTAIN}
+
+        self.assertEqual(len(first.mountains), 3)
+        self.assertEqual(first.mountains, second.mountains)
+        rocks = mountain_tiles(first)
+        self.assertEqual(rocks, mountain_tiles(second))
+        for left, top in first.mountains:
+            footprint = {(x, y) for x, y in rocks if left <= x < left + 30 and top <= y < top + 24}
+            self.assertGreater(len(footprint), 400)
+        self.assertTrue(rocks.isdisjoint(first.acqua_iniziale))
+        self.assertTrue(rocks.isdisjoint(first.wet_tiles))
+        self.assertTrue(all(rabbit.position not in rocks for rabbit in first.rabbits))
+
+    def test_rabbits_find_a_route_around_a_mountain_and_cannot_jump_it(self):
+        world = World()
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        rocks = {(3, 1), (3, 2), (3, 3)}
+        for x, y in rocks:
+            world.tiles[y][x] = Terrain.MOUNTAIN
+        world.tiles[2][4] = Terrain.TALL_GRASS
+        rabbit = world.new_rabbit(1, 2)
+        occupied = {rabbit.position}
+        self.assertTrue(world.try_move(rabbit, occupied, direction=1, distance=2))
+        self.assertEqual(rabbit.position, (2, 2))
+        self.assertEqual(world.direction_toward_grass(rabbit, occupied), (0, 6))
+        for _ in range(6):
+            direction, _ = world.direction_toward_grass(rabbit, occupied)
+            self.assertTrue(world.try_move(rabbit, occupied, direction, distance=1))
+            self.assertNotIn(rabbit.position, rocks)
+        self.assertEqual(rabbit.position, (4, 2))
+
+    def test_water_tools_skip_mountains_and_count_only_new_water(self):
+        for shape, choice in (("fiume", 0), ("lago", (23, 54))):
+            with self.subTest(shape=shape):
+                world = World(42, survival=True)
+                rocks = {(x, y) for y, row in enumerate(world.tiles) for x, tile in enumerate(row)
+                         if tile is Terrain.MOUNTAIN}
+                before = sum(row.count(Terrain.WATER) for row in world.tiles)
+                rock = next(iter(rocks))
+                self.assertFalse(world.set_water(*rock))
+                with patch.object(world.rng, "choice", return_value=choice):
+                    result = esegui(world, {"tool": "crea_acqua",
+                                           "args": {"forma": shape, "regione": "ovest"}})
+                after = sum(row.count(Terrain.WATER) for row in world.tiles)
+                self.assertTrue(result["eseguita"])
+                self.assertGreater(after, before)
+                self.assertIn(f": {after - before} celle d'acqua", result["messaggio"])
+                self.assertTrue(all(world.tiles[y][x] is Terrain.MOUNTAIN for x, y in rocks))
+                # In entrambi i casi, una cella rocciosa cade nella sagoma della nuova acqua.
+                self.assertIs(world.tiles[54][21], Terrain.MOUNTAIN)
+
     def test_river_has_fords_without_water(self):
         from azioni import GUADO_OGNI, esegui
         world = World()
@@ -662,6 +718,17 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertTrue(all(world.tiles[y][x] is Terrain.BARREN for x, y in world.impatti_meteore))
         self.assertEqual(world.deaths[DeathCause.METEOR], 1)
         self.assertEqual(world.deaths[DeathCause.FIRE], 0)
+
+    def test_meteor_preserves_mountain_tiles_inside_the_impact(self):
+        world = World()
+        world.tiles[64][65] = Terrain.MOUNTAIN
+        result = self.evento(world, "meteore", raggio=1, durata_tick=3)
+        self.assertTrue(result["eseguita"])
+        aggiorna_meteore(world, METEORA_VOLO_MS)
+        self.assertIs(world.tiles[64][65], Terrain.MOUNTAIN)
+        self.assertNotIn((65, 64), world.impatti_meteore)
+        self.assertNotIn((65, 64), world.fuoco_fine)
+        self.assertIs(world.tiles[64][64], Terrain.BARREN)
 
     def test_maximum_meteor_spans_15_tiles_with_a_circular_footprint(self):
         world = World()

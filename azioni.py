@@ -187,14 +187,11 @@ def _celle_lago(world, regione):
 
 
 def crea_acqua(world, forma, regione):
-    """Un fiume o un lago nella regione. I conigli sulle celle che diventano
-    acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
+    """Un fiume o un lago nella regione, con le montagne escluse.
+    I conigli sulle celle che diventano acqua annegano."""
     celle = _celle_fiume(world, regione) if forma == "fiume" else _celle_lago(world, regione)
     annegati_prima = world.deaths[DeathCause.DROWNING]
-    nuove = 0
-    for x, y in celle:
-        nuove += world.tiles[y][x] is not Terrain.WATER
-        world.set_water(x, y)
+    nuove = sum(world.set_water(x, y) for x, y in celle)
     annegati = world.deaths[DeathCause.DROWNING] - annegati_prima
     return {"messaggio": f"{forma} ({regione}): {nuove} celle d'acqua, {annegati} conigli annegati"}
 
@@ -264,8 +261,8 @@ def _centri_tana(lato, regione):
 
 def scava_tane(world, regione):
     """Una tana di 49 celle nella regione, il più vicino possibile ai conigli
-    che ci vivono (a caso se la regione è vuota), senza acqua e senza
-    sovrapporsi alle tane che ci sono già. Le tane restano per sempre; chi è in una
+    che ci vivono (a caso se la regione è vuota), fuori da acqua, montagne
+    e tane esistenti. Le tane restano per sempre; chi è in una
     cella di tana non consuma cibo (consumo_fame) e d'inverno, nella sfida, i
     conigli ci vanno e ci restano fino alla primavera (World.daytime_actions)."""
     centri, cerchio = _centri_tana(world.width, regione)
@@ -278,7 +275,8 @@ def scava_tane(world, regione):
         ordine = world.rng.sample(centri, len(centri))
     for cx, cy in ordine:
         celle = [(cx + dx, cy + dy) for dx, dy in cerchio]
-        if all(world.tiles[y][x] is not Terrain.WATER for x, y in celle) and not set(celle) & world.tane:
+        if all(world.tiles[y][x] not in (Terrain.WATER, Terrain.MOUNTAIN)
+               and (x, y) not in world.tane for x, y in celle):
             break
     else:
         return {"messaggio": f"nessun posto per una tana ({regione})"}
@@ -345,7 +343,7 @@ def _bersagli(world, regione, bersaglio):
 
 def _cambia_tile_evento(world, cella, tile):
     x, y = cella
-    if world.tiles[y][x] is tile:
+    if world.tiles[y][x] in (tile, Terrain.MOUNTAIN):
         return
     world.tiles[y][x] = tile
     world.terrain_version += 1
@@ -426,7 +424,7 @@ def _accendi(world, celle, durata_tick):
         tile = world.tiles[y][x]
         if tile is Terrain.ICE:
             _cambia_tile_evento(world, (x, y), Terrain.WATER)
-        elif tile is not Terrain.WATER:
+        elif tile not in (Terrain.WATER, Terrain.MOUNTAIN):
             _cambia_tile_evento(world, (x, y), Terrain.BARREN)
             world.fuoco_fine[x, y] = max(fine, world.fuoco_fine.get((x, y), 0))
 
@@ -436,7 +434,7 @@ def fuoco(world, regione, bersaglio, forma, direzione, raggio, durata_tick, risp
     bersagli = _bersagli(world, regione, bersaglio)
     ammesse = set(bersagli) - protette
     centro = next((cella for cella in bersagli if cella in ammesse
-                   and world.tiles[cella[1]][cella[0]] is not Terrain.WATER), None)
+                   and world.tiles[cella[1]][cella[0]] not in (Terrain.WATER, Terrain.MOUNTAIN)), None)
     if centro is None:
         raise ValueError("Non ci sono celle da incendiare con questi vincoli.")
     if forma == "striscia":
@@ -451,7 +449,7 @@ def fuoco(world, regione, bersaglio, forma, direzione, raggio, durata_tick, risp
     while fronte:
         x, y = fronte.popleft()
         tile = world.tiles[y][x]
-        if tile is Terrain.WATER:
+        if tile in (Terrain.WATER, Terrain.MOUNTAIN):
             continue
         colpite.add((x, y))
         if tile is Terrain.ICE:
@@ -491,6 +489,8 @@ def meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_t
     for x, y in bersagli:
         if not world.in_bounds(x + minimo, y + minimo) or not world.in_bounds(x + massimo, y + massimo):
             continue
+        if world.tiles[y][x] is Terrain.MOUNTAIN:
+            continue
         if any(_distanza_quadrata((x, y), altro) < distanza_minima ** 2 for altro in centri):
             continue
         if evita_acqua and any(world.tiles[y + dy][x + dx] in ACQUA_E_GHIACCIO for dx, dy in offset):
@@ -518,7 +518,7 @@ def aggiorna_meteore(world, elapsed_ms):
         if meteora.millisecondi_rimasti > 0:
             ancora_in_volo.append(meteora)
             continue
-        area = meteora.area
+        area = {(x, y) for x, y in meteora.area if world.tiles[y][x] is not Terrain.MOUNTAIN}
         if meteora.evita_acqua:
             area = {(x, y) for x, y in area if world.tiles[y][x] not in ACQUA_E_GHIACCIO}
         for cella in area:

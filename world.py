@@ -1,5 +1,5 @@
 import logging
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from random import Random
@@ -176,6 +176,31 @@ class World:
             return True
         return False
 
+    def direction_toward_grass(self, rabbit: Rabbit,
+                               occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
+        """Direzione e distanza verso la cella d'erba alta più vicina.
+
+        Cerca in ampiezza sulle quattro direzioni, evitando acqua, bordi e celle
+        occupate. Restituisce (direzione, distanza) oppure None se non esiste
+        erba raggiungibile. La cella del coniglio non è mai un bersaglio.
+        """
+        start = rabbit.position
+        queue = deque([start])
+        first_step: dict[tuple[int, int], int] = {}
+        distance = {start: 0}
+        while queue:
+            x, y = queue.popleft()
+            for index, (dx, dy) in enumerate(DIRECTIONS):
+                nx, ny = x + dx, y + dy
+                if (nx, ny) in distance or not self.is_free(nx, ny, occupied):
+                    continue
+                distance[(nx, ny)] = distance[(x, y)] + 1
+                first_step[(nx, ny)] = first_step.get((x, y), index)
+                if self.tiles[ny][nx] is Terrain.TALL_GRASS:
+                    return first_step[(nx, ny)], distance[(nx, ny)]
+                queue.append((nx, ny))
+        return None
+
     def daytime_actions(self, active: list[Rabbit], occupied: set[tuple[int, int]]):
         self.rng.shuffle(active)
         blocked = []
@@ -195,9 +220,14 @@ class World:
                 continue
             if self.tick < rabbit.movement_blocked_until:
                 continue
-            direction = self.rng.randrange(len(DIRECTIONS))
             age = rabbit.age(self.tick)
             distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
+            target = self.direction_toward_grass(rabbit, occupied)
+            if target is None:
+                direction = self.rng.randrange(len(DIRECTIONS))
+            else:
+                direction, target_distance = target
+                distance = min(distance, target_distance)
             if not self.try_move(rabbit, occupied, direction, distance):
                 blocked.append((rabbit, direction, distance))
 

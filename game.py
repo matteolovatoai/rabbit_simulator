@@ -228,6 +228,10 @@ class Game:
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
         self.world = World(seed, survival=True)
+        for row in self.world.tiles:
+            for x, terrain in enumerate(row):
+                if terrain is Terrain.TALL_GRASS:
+                    row[x] = Terrain.SHORT_GRASS
         self.camera = Camera()
         self.panning = False
         self.pan_last = (0, 0)

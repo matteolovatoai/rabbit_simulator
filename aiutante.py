@@ -1,17 +1,19 @@
 """L'aiutante: ogni 5 giorni (40 passi) sceglie UN'azione per far crescere i conigli.
 
-Il giocatore, dalla chat, cerca di ucciderli; l'aiutante guarda il mondo e
-decide dove serve aiuto. Ha solo gli strumenti che aiutano
-(strumenti.STRUMENTI_AIUTANTE): ripristina_erba, meteo pioggia o normale, in
-una regione sola.
+L'aiutante guarda il mondo e decide dove serve aiuto. Non crea erba: ha
+crea_acqua (fiume o lago), perché vicino all'acqua l'erba ricresce in fretta
+(azioni.ricrescita_riva), e il meteo pioggia o normale, in una regione sola
+(strumenti.STRUMENTI_AIUTANTE). L'acqua annega i conigli che ci sono sopra.
 
 Cinque aiutanti, tutti con la stessa firma `aiutante(world, memoria) -> [chiamata]`:
 
 - nessuno   non fa niente (il pavimento)
 - a_caso    azione e regione a caso fra quelle ammesse
 - regole    la baseline: se c'è inverno o siccità dove ci sono conigli, meteo
-            normale nella più popolata di quelle regioni; altrimenti erba nella
-            regione con meno erba alta per coniglio
+            normale nella più popolata di quelle regioni; nella stagione
+            invernale, letargo nella più popolata; altrimenti un lago
+            nella regione più popolata senza acqua; se hanno tutte acqua,
+            pioggia nella più popolata
 - llm       un LLM (Groq) che legge lo stato del mondo e chiama uno strumento
 - llm_memoria  lo stesso LLM con memoria: cosa è successo dal turno prima e il
             diario dei turni precedenti; a ogni turno scrive un racconto di due
@@ -26,7 +28,7 @@ import time
 from pathlib import Path
 from random import Random
 
-from azioni import celle_di, regione_di
+from azioni import PROBABILITA_RIVA, RAGGIO_RIVA, celle_di, regione_di
 from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
 from world import (
     FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
@@ -56,6 +58,7 @@ def stato(world):
         acqua = sum(world.tiles[y][x] is Terrain.WATER for x, y in celle)
         conigli = per_regione[r]
         fine = world.meteo_fine.get(r)
+        fine_letargo = getattr(world, "letargo_fine", {}).get(r)
         out[r] = {
             "conigli": len(conigli),
             "cibo_medio": round(sum(c.food for c in conigli) / len(conigli)) if conigli else None,
@@ -64,6 +67,8 @@ def stato(world):
             "acqua_pct": round(100 * acqua / len(celle)),
             "meteo": world.meteo[r],
             "giorni_meteo": -(-(fine - world.tick) // TICKS_PER_DAY) if fine is not None else 0,
+            "giorni_letargo": (-(-(fine_letargo - world.tick) // TICKS_PER_DAY)
+                               if fine_letargo is not None and fine_letargo >= world.tick else 0),
         }
     return out
 
@@ -80,6 +85,8 @@ def stato_in_testo(world):
     righe.append("regione | conigli | cibo medio (0-100) | erba alta | acqua | meteo")
     for r, s in stato(world).items():
         meteo = s["meteo"] + (f" (ancora {s['giorni_meteo']} giorni)" if s["giorni_meteo"] else "")
+        if s["giorni_letargo"]:
+            meteo += f", letargo (ancora {s['giorni_letargo']} giorni)"
         cibo = "-" if s["cibo_medio"] is None else s["cibo_medio"]
         righe.append(f"{r} | {s['conigli']} | {cibo} | {s['erba_alta']} celle "
                      f"({s['erba_alta_pct']}%) | {s['acqua_pct']}% | {meteo}")
@@ -108,15 +115,27 @@ def regole(world, memoria=None):
     if brutto:
         r = max(brutto, key=lambda r: s[r]["conigli"])
         return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": r}}]
-    r = min(abitate, key=lambda r: s[r]["erba_alta"] / s[r]["conigli"])
-    return [{"tool": "ripristina_erba", "args": {"regione": r}}]
+    if getattr(world, "survival", False) and world.season == "Inverno":
+        r = max(abitate, key=lambda r: s[r]["conigli"])
+        if not s[r]["giorni_letargo"]:
+            return [{"tool": "letargo", "args": {"regione": r}}]
+    senza_acqua = [r for r in abitate if s[r]["acqua_pct"] == 0]
+    if senza_acqua:
+        r = max(senza_acqua, key=lambda r: s[r]["conigli"])
+        return [{"tool": "crea_acqua", "args": {"forma": "lago", "regione": r}}]
+    r = max(abitate, key=lambda r: s[r]["conigli"])
+    return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": r}}]
 
 
 DESCRIZIONI = {
-    "ripristina_erba": "Tutte le celle di terra (erba già mangiata o bruciata) della regione "
-                       "tornano subito erba alta. L'acqua non cambia.",
+    "crea_acqua": "Crea acqua nella regione. lago: un cerchio di raggio 10 celle in un punto a "
+                  "caso della regione. fiume: una striscia larga 5 celle che attraversa la "
+                  "regione. Vicino all'acqua l'erba ricresce in fretta; i conigli che si trovano "
+                  "dove nasce l'acqua annegano.",
     "cambia_meteo": "Cambia il meteo della regione per 5 giorni. pioggia: l'erba ricresce il "
                     "doppio. normale: toglie subito siccità o inverno.",
+    "letargo": "Per 5 giorni i conigli della regione stanno nelle tane e consumano solo il 40% "
+               "del cibo. Serve a passare l'inverno, quando l'erba non ricresce.",
 }
 DESCRIZIONE_REGIONE = "La regione in cui agire: nord, sud, est, ovest o centro."
 
@@ -129,14 +148,21 @@ Come funziona il mondo:
 - I conigli mangiano erba alta: un pasto dà {FOOD_PER_MEAL} di cibo e la cella diventa terra.
 - Ogni passo (8 al giorno) un coniglio perde {HUNGER_PER_TICK} di cibo, {WINTER_HUNGER_PER_TICK} \
 d'inverno. Se resta a 0 muore di fame.
-- La terra torna erba da sola molto lentamente: {GRASS_REGROWTH} celle al giorno su tutta la \
-mappa, il doppio con la pioggia, un terzo con la siccità, niente d'inverno.
+- Lontano dall'acqua l'erba mangiata torna alta molto lentamente: {GRASS_REGROWTH} celle al \
+giorno su tutta la mappa.
+- Vicino all'acqua (entro {RAGGIO_RIVA} celle) l'erba ricresce in fretta: ogni alba ogni cella \
+torna alta con probabilità {round(PROBABILITA_RIVA * 100)}%.
+- La ricrescita raddoppia con la pioggia, scende a un terzo con la siccità, si ferma con \
+l'inverno; cambia anche con la stagione.
+- L'acqua non si attraversa e non si toglie: i conigli devono arrivarci a piedi.
+- In letargo i conigli di una regione consumano il 40% del cibo per 5 giorni: conviene \
+quando l'erba non basta (inverno). Costa il turno: in quel turno niente acqua né pioggia.
 - Con abbastanza cibo i conigli si riproducono.
 - Un meteo diverso da normale dura 5 giorni, poi torna normale da solo.
 
 Guarda lo stato del mondo e chiama esattamente uno strumento: l'azione che secondo te \
-salva o fa crescere più conigli nei prossimi 5 giorni. Nessuno strumento può togliere \
-acqua, fermare un'epidemia o aggiungere conigli."""
+salva o fa crescere più conigli nei prossimi 5 giorni. Nessuno strumento crea erba \
+direttamente, toglie acqua, ferma un'epidemia o aggiunge conigli."""
 
 
 def configura(provider="groq", modello=None):

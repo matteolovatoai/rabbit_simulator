@@ -277,13 +277,45 @@ class WorldTests(unittest.TestCase):
         world.rabbits = [rabbit]
         for x in range(20):
             world.tiles[0][x] = Terrain.SHORT_GRASS
-        world.set_water(20, 0)
+        world.set_water(40, 0)   # lontana dall'erba bassa: la riva non c'entra
         world.step()
         self.assertEqual(world.tiles[0].count(Terrain.SHORT_GRASS), 15)
-        self.assertIs(world.tiles[0][20], Terrain.WATER)
+        self.assertIs(world.tiles[0][40], Terrain.WATER)
         world.set_water(*rabbit.position)
         self.assertTrue(world.finished)
         self.assertEqual(world.deaths[DeathCause.DROWNING], 1)
+
+    def test_hibernation_lowers_hunger_and_expires(self):
+        from azioni import consumo_fame, esegui, in_letargo
+        from strumenti import STRUMENTI_AIUTANTE
+        world, parent = self.rabbit_at_next_age(age=16)
+        parent.food = 95
+        esito = esegui(world, {"tool": "letargo", "args": {"regione": "nord"}}, STRUMENTI_AIUTANTE)
+        self.assertTrue(esito["eseguita"])
+        self.assertTrue(in_letargo(world, parent))
+        self.assertEqual(consumo_fame(world, parent), 2)
+        world.tick = world.letargo_fine["nord"] + 1
+        self.assertFalse(in_letargo(world, parent))
+        self.assertEqual(consumo_fame(world, parent), 5)
+
+    def test_grass_regrows_fast_only_near_water(self):
+        from azioni import RAGGIO_RIVA, celle_di_riva, ricrescita_riva
+        world = World()
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        world.set_water(64, 64)
+        riva = celle_di_riva(world)
+        self.assertEqual(len(riva), (2 * RAGGIO_RIVA + 1) ** 2 - 1)
+        self.assertTrue(all(max(abs(x - 64), abs(y - 64)) <= RAGGIO_RIVA for x, y in riva))
+        for _ in range(30):
+            ricrescita_riva(world)
+        lontane = [(x, y) for y in range(world.height) for x in range(world.width)
+                   if max(abs(x - 64), abs(y - 64)) > RAGGIO_RIVA]
+        self.assertTrue(all(world.tiles[y][x] is Terrain.SHORT_GRASS for x, y in lontane))
+        self.assertTrue(all(world.tiles[y][x] is Terrain.TALL_GRASS for x, y in riva))
+        world.meteo = dict.fromkeys(world.meteo, "inverno")
+        for x, y in riva:
+            world.tiles[y][x] = Terrain.SHORT_GRASS
+        self.assertEqual(ricrescita_riva(world), 0)
 
     def test_baseline_burns_and_restores_grass_in_the_requested_region(self):
         world = World()
@@ -372,7 +404,8 @@ class WorldTests(unittest.TestCase):
         wet_x, wet_y = next(iter(world.wet_tiles))
         world.tiles[wet_y][wet_x] = Terrain.SHORT_GRASS
         world.tiles[9][9] = Terrain.SHORT_GRASS
-        with patch.object(world.rng, "random", return_value=0.5):
+        # qui si prova l'estrazione pesata: l'erba sparsa (azioni.ricrescita_sparsa) è spenta
+        with patch.object(world.rng, "random", return_value=0.5), patch("azioni.ERBA_SPARSA", 0):
             self.assertEqual(world.grass_season_factor, 0.2)
             world.regrow_grass()
         self.assertIs(world.tiles[wet_y][wet_x], Terrain.TALL_GRASS)

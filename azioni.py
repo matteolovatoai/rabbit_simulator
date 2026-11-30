@@ -191,8 +191,31 @@ def crea_acqua(world, forma, regione):
     return {"messaggio": f"{forma} ({regione}): {nuove} celle d'acqua, {annegati} conigli annegati"}
 
 
+FAME_IN_LETARGO = 0.4   # in letargo un coniglio consuma il 40% del cibo
+
+
+def letargo(world, regione):
+    """Per WEATHER_DAYS giorni (5) i conigli della regione stanno nelle tane e
+    consumano il 40% del cibo (consumo_fame). Un nuovo comando fa ripartire i
+    5 giorni. Il costo è il turno dell'aiutante: niente acqua né meteo."""
+    ultimo_passo = world.tick + WEATHER_DAYS * TICKS_PER_DAY
+    if not hasattr(world, "letargo_fine"):   # regione -> ultimo passo del letargo
+        world.letargo_fine = {}
+    for r in REGIONI:
+        if regione in ("tutto", r):
+            world.letargo_fine[r] = ultimo_passo
+    n = sum(regione in ("tutto", regione_di(c.x, c.y, world.width)) for c in world.rabbits)
+    return {"messaggio": f"letargo per {WEATHER_DAYS} giorni ({regione}): {n} conigli nelle tane"}
+
+
+def in_letargo(world, rabbit):
+    """True se il coniglio è in una regione in letargo in questo passo."""
+    fine = getattr(world, "letargo_fine", {}).get(regione_di(rabbit.x, rabbit.y, world.width))
+    return fine is not None and world.tick <= fine
+
+
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
-          "catastrofe": catastrofe, "crea_acqua": crea_acqua}
+          "catastrofe": catastrofe, "crea_acqua": crea_acqua, "letargo": letargo}
 
 
 def esegui(world: World, chiamata, strumenti=STRUMENTI):
@@ -256,10 +279,70 @@ def ricrescita_del_giorno(world):
         world.tiles[y][x] = Terrain.TALL_GRASS
     if scelte:
         world.terrain_version += 1
+    sparsa = ricrescita_sparsa(world) if getattr(world, "survival", False) else 0
+    return len(scelte) + ricrescita_riva(world) + sparsa
+
+
+RAGGIO_RIVA = 3        # celle di distanza dall'acqua (anche in diagonale)
+PROBABILITA_RIVA = 0.5  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
+
+
+def celle_di_riva(world):
+    """Le celle di erba bassa entro RAGGIO_RIVA celle da un'acqua qualsiasi."""
+    lato, r = world.width, RAGGIO_RIVA
+    riva = set()
+    for y, riga in enumerate(world.tiles):
+        for x, tile in enumerate(riga):
+            if tile is not Terrain.WATER:
+                continue
+            for ny in range(max(0, y - r), min(lato, y + r + 1)):
+                for nx in range(max(0, x - r), min(lato, x + r + 1)):
+                    if world.tiles[ny][nx] is Terrain.SHORT_GRASS:
+                        riva.add((nx, ny))
+    return sorted(riva)
+
+
+ERBA_SPARSA = 40   # celle al giorno nella sfida, per il fattore di stagione
+
+
+def ricrescita_sparsa(world):
+    """Solo nella sfida a mappa vuota: all'alba ERBA_SPARSA celle di erba bassa
+    a caso su tutta la mappa (per il fattore di stagione) tornano alte, così
+    lontano dall'acqua i prati si riempiono piano e i conigli hanno un motivo
+    per allontanarsi dalla riva. Restituisce quante celle sono ricresciute."""
+    n = round(ERBA_SPARSA * world.grass_season_factor)
+    bassa = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
+             if tile is Terrain.SHORT_GRASS]
+    scelte = world.rng.sample(bassa, min(n, len(bassa)))
+    for x, y in scelte:
+        world.tiles[y][x] = Terrain.TALL_GRASS
+    if scelte:
+        world.terrain_version += 1
     return len(scelte)
+
+
+def ricrescita_riva(world):
+    """Vicino all'acqua l'erba ricresce in fretta: all'alba ogni cella di erba
+    bassa della riva torna alta con probabilità PROBABILITA_RIVA, moltiplicata
+    per il fattore di stagione e per il meteo della sua regione (pioggia × 2,
+    siccità × 0,3, inverno × 0). Si aggiunge alla ricrescita normale.
+    Restituisce quante celle sono ricresciute."""
+    n = 0
+    for x, y in celle_di_riva(world):
+        p = (PROBABILITA_RIVA * world.grass_season_factor
+             * GRASS_WEATHER_MULTIPLIER[world.meteo[regione_di(x, y, world.width)]])
+        if world.rng.random() < p:
+            world.tiles[y][x] = Terrain.TALL_GRASS
+            n += 1
+    if n:
+        world.terrain_version += 1
+    return n
 
 
 def consumo_fame(world, rabbit):
     """I punti di cibo che il coniglio consuma in questo passo."""
     regione = regione_di(rabbit.x, rabbit.y, world.width)
-    return WINTER_HUNGER_PER_TICK if world.meteo[regione] == "inverno" else HUNGER_PER_TICK
+    consumo = WINTER_HUNGER_PER_TICK if world.meteo[regione] == "inverno" else HUNGER_PER_TICK
+    if in_letargo(world, rabbit):
+        consumo = round(consumo * FAME_IN_LETARGO)
+    return consumo

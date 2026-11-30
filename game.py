@@ -20,6 +20,7 @@ from world import (
 
 CELL = 7
 RABBIT_SIZE = (16, 24)
+CARROT_SIZE = (12, 12)
 ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
@@ -595,6 +596,11 @@ class View:
         self.rabbit_sprite = pygame.transform.smoothscale(
             rabbit.subsurface(rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
         )
+        carrot = pygame.image.load(ASSETS / "carota.png").convert_alpha()
+        self.carrot_sprite = pygame.transform.smoothscale(
+            carrot.subsurface(carrot.get_bounding_rect(min_alpha=16)), CARROT_SIZE
+        )
+        self.carrot_sprites: dict[tuple[int, int], pygame.Surface] = {}
         old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
         self.old_rabbit_sprite = pygame.transform.smoothscale(
             old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
@@ -621,9 +627,6 @@ class View:
                     if (x, y) in world.tane:   # tana: un buco scuro sulla cella
                         pygame.draw.circle(self.map_surface, (74, 52, 36),
                                            (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2 - 1)
-                    if (x, y) in world.carote:   # carota: un punto arancione
-                        pygame.draw.circle(self.map_surface, (255, 140, 30),
-                                           (x * CELL + CELL // 2, y * CELL + CELL // 2), CELL // 2)
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             # ogni regione esterna è velata dal colore della sua stagione; il centro no
@@ -711,6 +714,18 @@ class View:
             sprite = pygame.transform.scale(base, size)
             self.rabbit_sprites[key] = sprite
         return sprite
+
+    def draw_carrots(self, world: World, camera: Camera):
+        """Le carote sopra la mappa, sotto i conigli, con lo zoom della camera."""
+        size = (max(1, round(CARROT_SIZE[0] * camera.zoom)), max(1, round(CARROT_SIZE[1] * camera.zoom)))
+        sprite = self.carrot_sprites.get(size)
+        if sprite is None:
+            sprite = self.carrot_sprites[size] = pygame.transform.scale(self.carrot_sprite, size)
+        for x, y in world.carote:
+            center = camera.map_to_screen(x * CELL + CELL / 2, y * CELL + CELL / 2)
+            rect = sprite.get_rect(center=(round(center[0]), round(center[1])))
+            if rect.colliderect(MAP_VIEW):
+                self.screen.blit(sprite, rect)
 
     def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool, camera: Camera):
         zoom = camera.zoom
@@ -907,6 +922,7 @@ class View:
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
         self.screen.set_clip(map_clip)
+        self.draw_carrots(game.world, game.camera)
         for rabbit in game.world.rabbits:
             self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)
         self.screen.set_clip(None)

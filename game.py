@@ -264,7 +264,11 @@ class Game:
         accaduto = self.memoria.accaduto(self.world)
         if not self.aiuto_in_thread:
             self.esegui_aiuto(giorno, accaduto, self.aiuto(self.world, self.memoria), "")
-        elif self.aiuto_in_attesa is None:   # se l'LLM è ancora al turno di prima, salta
+        elif self.aiuto_in_attesa is not None:
+            # l'LLM sta ancora rispondendo al turno di prima: questo turno parte
+            # appena arriva la risposta (applica_aiuto), con lo stato di allora
+            self.turno_in_ritardo = True
+        else:
             testo = aiutante.testo_per_llm(self.world, self.memoria)
             future = self.executor_aiutante.submit(self.aiuto, testo)
             self.aiuto_in_attesa = (self.world, giorno, accaduto, future)
@@ -282,6 +286,9 @@ class Game:
         except Exception as errore:
             chiamate, testo = [], f"Errore dell'aiutante: {errore}"
         self.esegui_aiuto(giorno, accaduto, chiamate, testo)
+        if self.turno_in_ritardo and not self.world.finished:
+            self.turno_in_ritardo = False
+            self.turno_aiutante()
 
     def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
         """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
@@ -319,6 +326,8 @@ class Game:
         self.comando = ""
         self.messaggi: list[str] = []
         self.memoria = aiutante.Memoria()
+        self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
+        self.turno_in_ritardo = False
         self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"]
         # la mappa parte senza erba alta: senza un intervento subito i conigli
         # muoiono di fame prima del primo turno (giorno 6), quindi l'aiutante agisce anche ora

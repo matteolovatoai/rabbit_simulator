@@ -123,14 +123,10 @@ class World:
         logger.info("tick %d · coniglio %d · morte per %s", self.tick, rabbit.id, cause.value)
 
     def regrow_grass(self):
-        short_grass = [
-            (x, y) for y, row in enumerate(self.tiles) for x, tile in enumerate(row)
-            if tile is Terrain.SHORT_GRASS
-        ]
-        for x, y in self.rng.sample(short_grass, min(GRASS_REGROWTH, len(short_grass))):
-            self.tiles[y][x] = Terrain.TALL_GRASS
-        if short_grass:
-            self.terrain_version += 1
+        # Con il meteo normale è la regola di sempre (15 celle a caso); il meteo
+        # dei comandi del giocatore la cambia. Import locale: azioni importa world.
+        from azioni import ricrescita_del_giorno
+        ricrescita_del_giorno(self)
 
     def is_free(self, x: int, y: int, occupied: set[tuple[int, int]]) -> bool:
         return (
@@ -232,9 +228,10 @@ class World:
         if self.daylight:
             self.daytime_actions(active, occupied)
 
+        from azioni import consumo_fame  # 10 punti, 15 d'inverno; import locale come sopra
         fed = []
         for rabbit in active:
-            rabbit.food = max(0, rabbit.food - 10)
+            rabbit.food = max(0, rabbit.food - consumo_fame(self, rabbit))
             if rabbit.food == 0:
                 occupied.remove(rabbit.position)
                 self.record_death(rabbit, DeathCause.HUNGER)

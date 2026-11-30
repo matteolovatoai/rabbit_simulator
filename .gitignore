@@ -8,3 +8,6 @@ GEMINI.md
 .claude/
 .cursor/
 .github/copilot-instructions.md
+
+# chiavi API
+.env

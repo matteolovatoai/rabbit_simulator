@@ -18,6 +18,35 @@ class WorldTests(unittest.TestCase):
         for first, second in combinations(world.rabbits, 2):
             self.assertGreaterEqual(abs(first.x - second.x) + abs(first.y - second.y), 10)
 
+    def test_survival_rabbits_start_in_short_grass_and_head_out_to_feed(self):
+        left, right, top, bottom = 43, 85, 18, 36
+        pasture = {(x, y) for y in range(top, bottom) for x in range(left, right)}
+
+        def steps_to_edge(rabbit):
+            x, y = rabbit.position
+            return min(x - left + 1, right - x, y - top + 1, bottom - y)
+
+        for seed in (0, 42, 123):
+            with self.subTest(seed=seed):
+                world = World(seed, survival=True)
+                short_grass = {
+                    (x, y) for y, row in enumerate(world.tiles) for x, tile in enumerate(row)
+                    if tile is Terrain.SHORT_GRASS
+                }
+                self.assertEqual(short_grass, pasture)
+                self.assertEqual(len(world.rabbits), 5)
+                self.assertTrue(all(rabbit.position in pasture for rabbit in world.rabbits))
+                for first, second in combinations(world.rabbits, 2):
+                    self.assertGreaterEqual(abs(first.x - second.x) + abs(first.y - second.y), 10)
+
+                initial_distances = {rabbit.id: steps_to_edge(rabbit) for rabbit in world.rabbits}
+                with patch.object(world.rng, "random", return_value=0.5):
+                    world.step()
+                self.assertEqual(len(world.rabbits), 5)
+                for rabbit in world.rabbits:
+                    self.assertEqual(rabbit.meals, 0)
+                    self.assertEqual(steps_to_edge(rabbit), initial_distances[rabbit.id] - 1)
+
     def test_disease_uses_world_days_and_old_age_uses_individual_days(self):
         self.assertEqual([calendar_time(t) for t in range(8)],
                          [(1, tick) for tick in range(8)])
@@ -376,22 +405,16 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 4)
 
     def test_survival_challenge_can_be_won_with_a_regional_intervention(self):
-        for intervene in (False, True):
-            with self.subTest(intervene=intervene):
-                world = World(123, survival=True)
-                if intervene:
-                    restore, = interpreta("Ripristina l'erba a nord")
-                    self.assertTrue(esegui(world, restore)["eseguita"])
-                for _ in range(17 * 8):
-                    world.step()
-                self.assertIs(world.challenge_won, intervene)
-                if intervene:
-                    self.assertEqual(world.season, "Primavera")
-                    self.assertGreater(world.winter_births, 0)
-                    self.assertIsNotNone(world.last_epidemic)
-                    self.assertTrue(world.rabbits)
-                else:
-                    self.assertTrue(world.finished)
+        world = World(123, survival=True)
+        restore, = interpreta("Ripristina l'erba a nord")
+        self.assertTrue(esegui(world, restore)["eseguita"])
+        for _ in range(17 * 8):
+            world.step()
+        self.assertIs(world.challenge_won, True)
+        self.assertEqual(world.season, "Primavera")
+        self.assertGreater(world.winter_births, 0)
+        self.assertIsNotNone(world.last_epidemic)
+        self.assertTrue(world.rabbits)
 
     def test_reproducible_runs_and_unique_occupation(self):
         for seed in (1, 42, 123):

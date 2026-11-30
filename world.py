@@ -15,6 +15,9 @@ OLD_AGE_DAY = 16
 MAP_SIZE = 128
 INITIAL_RABBITS = 5
 INITIAL_DISTANCE = 10
+STARTING_PASTURE_WIDTH = 42
+STARTING_PASTURE_HEIGHT = 18
+STARTING_PASTURE_TOP = 18
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
@@ -127,12 +130,6 @@ class World:
 
     def make_survival_map(self) -> list[tuple[int, int]]:
         self.tiles = [[Terrain.TALL_GRASS] * self.width for _ in range(self.height)]
-        for y in range(2, 49):
-            for x in range(28, 100):
-                self.tiles[y][x] = Terrain.SHORT_GRASS
-        north_meadow = [(x, y) for y in range(10, 41) for x in range(36, 92)]
-        for x, y in self.rng.sample(north_meadow, 30):
-            self.tiles[y][x] = Terrain.TALL_GRASS
 
         barren_patches = (
             (14, 18, 8, 5), (113, 24, 7, 9), (64, 42, 18, 2),
@@ -154,7 +151,16 @@ class World:
                 elif (dx / 17) ** 2 + (dy / 12) ** 2 <= 1:
                     wet_shore.add((x, y))
         self.wet_tiles = frozenset(wet_shore)
-        return [(x, y) for y in range(18, 39) for x in range(42, 86)]
+
+        pasture_left = (self.width - STARTING_PASTURE_WIDTH) // 2
+        pasture = [
+            (x, y)
+            for y in range(STARTING_PASTURE_TOP, STARTING_PASTURE_TOP + STARTING_PASTURE_HEIGHT)
+            for x in range(pasture_left, pasture_left + STARTING_PASTURE_WIDTH)
+        ]
+        for x, y in pasture:
+            self.tiles[y][x] = Terrain.SHORT_GRASS
+        return pasture
 
     @property
     def day(self) -> int:

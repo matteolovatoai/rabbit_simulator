@@ -312,6 +312,87 @@ class WorldTests(unittest.TestCase):
         self.assertFalse(result["eseguita"])
         self.assertEqual(world.meteo, weather_before)
 
+    def test_survival_restore_is_regional_and_renews_at_dawn(self):
+        world = World(123, survival=True)
+        restore, = interpreta("Ripristina l'erba a nord")
+        global_restore, = interpreta("Ripristina tutta l'erba")
+        self.assertFalse(esegui(world, global_restore)["eseguita"])
+        for command in ("Scatena un'epidemia a nord", "Brucia l'erba a nord",
+                        "Porta la siccità a nord", "Porta l'inverno a nord"):
+            with self.subTest(command=command):
+                call, = interpreta(command)
+                self.assertFalse(esegui(world, call)["eseguita"])
+
+        self.assertGreater(esegui(world, restore)["celle"], 0)
+        self.assertIs(world.tiles[41][64], Terrain.BARREN)
+        self.assertTrue(world.is_free(64, 41, set()))
+        self.assertFalse(esegui(world, restore)["eseguita"])
+        for _ in range(8):
+            world.step()
+        self.assertGreater(esegui(world, restore)["celle"], 0)
+        self.assertIs(world.tiles[41][64], Terrain.BARREN)
+
+    def test_seasons_and_wet_meadow_affect_dawn_regrowth(self):
+        world = World(survival=True)
+        self.assertEqual((world.season, world.next_season, world.days_until_season),
+                         ("Autunno", "Inverno", 2))
+        world.tick = 2 * 8
+        self.assertEqual((world.season, world.days_until_season), ("Inverno", 15))
+
+        world.tiles = [[Terrain.BARREN] * world.width for _ in range(world.height)]
+        wet_x, wet_y = next(iter(world.wet_tiles))
+        world.tiles[wet_y][wet_x] = Terrain.SHORT_GRASS
+        world.tiles[9][9] = Terrain.SHORT_GRASS
+        with patch.object(world.rng, "random", return_value=0.5):
+            self.assertEqual(world.grass_season_factor, 0.2)
+            world.regrow_grass()
+        self.assertIs(world.tiles[wet_y][wet_x], Terrain.TALL_GRASS)
+        self.assertIs(world.tiles[9][9], Terrain.SHORT_GRASS)
+        self.assertIs(world.tiles[41][64], Terrain.BARREN)
+
+        world.tick = 17 * 8
+        self.assertEqual((world.season, world.days_until_season), ("Primavera", 15))
+        self.assertGreater(world.grass_season_factor, 1)
+
+    def test_survival_epidemic_warns_one_day_before_affecting_only_the_target_region(self):
+        world = World(survival=True)
+        for day in (6, 26):
+            with self.subTest(day=day):
+                world.tick = day * 8 - 1
+                north = world.new_rabbit(60, 10)
+                north_neighbor = world.new_rabbit(66, 10)
+                center = world.new_rabbit(60, 55)
+                world.rabbits = [north, north_neighbor, center]
+                with (patch.object(world.rng, "random", return_value=0.2),
+                      patch.object(world, "daytime_actions")):
+                    world.step()
+                    self.assertEqual(world.epidemic_region, "nord")
+                    self.assertEqual(world.rabbits, [north, north_neighbor, center])
+                    for _ in range(8):
+                        world.step()
+                    self.assertIsNone(world.epidemic_region)
+                    self.assertEqual(world.last_epidemic, (day + 1, "nord", 2))
+                    self.assertEqual(world.rabbits, [center])
+        self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 4)
+
+    def test_survival_challenge_can_be_won_with_a_regional_intervention(self):
+        for intervene in (False, True):
+            with self.subTest(intervene=intervene):
+                world = World(123, survival=True)
+                if intervene:
+                    restore, = interpreta("Ripristina l'erba a nord")
+                    self.assertTrue(esegui(world, restore)["eseguita"])
+                for _ in range(17 * 8):
+                    world.step()
+                self.assertIs(world.challenge_won, intervene)
+                if intervene:
+                    self.assertEqual(world.season, "Primavera")
+                    self.assertGreater(world.winter_births, 0)
+                    self.assertIsNotNone(world.last_epidemic)
+                    self.assertTrue(world.rabbits)
+                else:
+                    self.assertTrue(world.finished)
+
     def test_reproducible_runs_and_unique_occupation(self):
         for seed in (1, 42, 123):
             first, second = World(seed), World(seed)

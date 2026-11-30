@@ -7,9 +7,9 @@ from secrets import randbits
 
 import pygame
 
-from azioni import esegui
+from azioni import celle_di, esegui
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, TICKS_PER_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SPRING_START_DAY, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -51,9 +51,12 @@ TEXT = "#f0f4f2"
 SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
+WARNING = "#f9b36c"
 TERRAIN_ASSETS = {
     Terrain.TALL_GRASS: "erba-alta.png",
     Terrain.SHORT_GRASS: "erba.png",
+    Terrain.BARREN: "terra.png",
+    Terrain.WATER: "acqua.png",
 }
 GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
 
@@ -72,7 +75,7 @@ def prepara_interprete(scelta: str):
             sistema_llm.configura("groq")
 
             def llm(comando: str):
-                chiamate = sistema_llm.interpreta(comando)
+                chiamate = sistema_llm.interpreta(comando, partita=True)
                 ultima = sistema_llm.interpreta.ultima
                 return chiamate, ultima.get("errore") or ultima.get("testo", "")
 
@@ -162,7 +165,7 @@ class Game:
 
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
-        self.world = World(seed)
+        self.world = World(seed, survival=True)
         self.dragging_speed = False
         self.paused = False
         self.elapsed_ms = 0
@@ -207,8 +210,9 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
+        previous_result = self.world.challenge_won
         self.world.step()
-        if self.world.finished:
+        if self.world.finished or self.world.challenge_won != previous_result:
             self.paused = True
             self.elapsed_ms = 0
 
@@ -348,15 +352,28 @@ class View:
         self.map_world: World | None = None
         self.map_state: tuple[int, bool] | None = None
         self.map_surface: pygame.Surface | None = None
+        self.warning_region = None
+        self.warning_surface = None
         self.terrain_sprites = {
             tile: pygame.transform.smoothscale(
                 pygame.image.load(ASSETS / filename).convert(), (CELL, CELL)
             )
             for tile, filename in TERRAIN_ASSETS.items()
         }
+        self.wet_sprites = {
+            tile: self.terrain_sprites[tile].copy()
+            for tile in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS)
+        }
+        for sprite in self.wet_sprites.values():
+            sprite.fill((175, 240, 255), special_flags=pygame.BLEND_RGB_MULT)
+            sprite.fill((0, 8, 36), special_flags=pygame.BLEND_RGB_ADD)
         rabbit = pygame.image.load(ASSETS / "coniglio-trasparente.png").convert_alpha()
         self.rabbit_sprite = pygame.transform.smoothscale(
             rabbit.subsurface(rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
+        )
+        old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
+        self.old_rabbit_sprite = pygame.transform.smoothscale(
+            old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
         )
         self.tall_grass = self.short_grass = 0
 
@@ -373,22 +390,31 @@ class View:
             self.tall_grass = self.short_grass = 0
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
-                    sprite = self.terrain_sprites.get(tile)
-                    if sprite is not None:
-                        self.map_surface.blit(sprite, (x * CELL, y * CELL))
+                    sprite = self.terrain_sprites[tile]
+                    if (x, y) in world.wet_tiles:
+                        sprite = self.wet_sprites.get(tile, sprite)
+                    self.map_surface.blit(sprite, (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
         self.screen.blit(self.map_surface, MAP_ORIGIN)
+        if world.epidemic_region is not None:
+            if world.epidemic_region != self.warning_region:
+                self.warning_region = world.epidemic_region
+                self.warning_surface = pygame.Surface(self.map_surface.get_size(), pygame.SRCALPHA)
+                for x, y in celle_di(self.warning_region, world.width):
+                    self.warning_surface.fill((249, 148, 77, 65), (x * CELL, y * CELL, CELL, CELL))
+            self.screen.blit(self.warning_surface, MAP_ORIGIN)
 
     def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool):
         rect = rabbit_rect(rabbit)
         if selected:
             pygame.draw.rect(self.screen, ACCENT, rect.inflate(6, 4), width=1, border_radius=4)
-        self.screen.blit(self.rabbit_sprite, rect)
-        if rabbit.life_day(world.tick) >= OLD_AGE_DAY:
+        is_old = rabbit.life_day(world.tick) >= OLD_AGE_DAY
+        self.screen.blit(self.old_rabbit_sprite if is_old else self.rabbit_sprite, rect)
+        if is_old:
             skull = pygame.Rect(rect.centerx - 4, rect.top - 8, 9, 7)
             pygame.draw.ellipse(self.screen, RED, skull)
             pygame.draw.rect(self.screen, RED, (skull.x + 2, skull.y + 5, 5, 3))
@@ -402,32 +428,37 @@ class View:
         day, tick = calendar_time(world.tick)
         phase = "Luce" if world.daylight else "Notte"
         self.text(f"Giorno {day}  ·  {phase}", (x, 234), ACCENT, self.title)
-        self.text(f"Tick {tick} del giorno  ·  Globale {world.tick}", (x, 268), SUBTLE)
+        unit = "giorno" if world.days_until_season == 1 else "giorni"
+        self.text(f"{world.season} · {world.next_season} tra {world.days_until_season} {unit}",
+                  (x, 268), TEXT, self.small)
+        if world.epidemic_region is not None:
+            self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
+                      (x, 290), WARNING, self.small)
+        elif world.last_epidemic is not None and world.last_epidemic[0] == world.day:
+            _, region, count = world.last_epidemic
+            self.text(f"Epidemia a {region} · morti: {count}", (x, 290), WARNING, self.small)
+        if world.challenge_won is None:
+            self.text(f"Traguardo: primavera al giorno {SPRING_START_DAY + 1}", (x, 312), TEXT, self.small)
+            self.text(f"Nascite invernali: {world.winter_births} / 1", (x, 332), TEXT, self.small)
+        else:
+            result = "Sfida superata" if world.challenge_won else "Sfida fallita"
+            self.text(f"{result} · Nascite invernali: {world.winter_births}", (x, 312),
+                      ACCENT if world.challenge_won else RED, self.small)
+            if game.paused and not world.finished:
+                self.text("F2 per continuare · F5 per riprovare", (x, 332), SUBTLE, self.small)
         for index in range(TICKS_PER_DAY):
-            rect = pygame.Rect(x + index * 32, 300, 28, 20)
+            rect = pygame.Rect(x + index * 32, 354, 28, 20)
             color = "#496944" if index < DAYLIGHT_TICKS else "#384b68"
             pygame.draw.rect(self.screen, color, rect, border_radius=3)
             if index == tick:
                 pygame.draw.rect(self.screen, TEXT, rect, width=1, border_radius=3)
             self.text(str(index), (rect.x + 10, rect.y - 1), TEXT, self.small)
         meteo = world.meteo
-
-        def giorni(regione):   # giorni che restano, contati per eccesso
-            passi = world.meteo_fine.get(regione, world.tick) - world.tick
-            return f" {-(-passi // TICKS_PER_DAY)}g" if passi > 0 else ""
-
-        cambiate = [r for r in REGIONS if meteo[r] != "normale"]
-        if not cambiate:
-            meteo_testo = "Meteo: normale"
-        elif len(cambiate) == len(REGIONS) and len(set(meteo.values())) == 1 \
-                and len(set(world.meteo_fine.values())) <= 1:
-            meteo_testo = f"Meteo: {meteo['nord']} ovunque{giorni('nord')}"
-        else:
-            # la riga è una sola: se l'elenco non ci sta, un riassunto
-            meteo_testo = "Meteo: " + ", ".join(f"{r} {meteo[r]}{giorni(r)}" for r in cambiate)
-            if self.small.size(meteo_testo)[0] > CONTROLS_WIDTH:
-                meteo_testo = f"Meteo cambiato in {len(cambiate)} regioni"
-        self.text(meteo_testo, (x, 326), SUBTLE, self.small)
+        diversi = [f"{meteo[r]} a {r}" for r in REGIONS if meteo[r] != "normale"]
+        if len(set(meteo.values())) == 1:
+            diversi = [] if meteo["nord"] == "normale" else [f"{meteo['nord']} ovunque"]
+        meteo_testo = "Meteo: " + (", ".join(diversi) if diversi else "normale")
+        self.text(a_capo(meteo_testo, self.small, CONTROLS_WIDTH)[0], (x, 382), SUBTLE, self.small)
 
         for i, (label, count) in enumerate((
             ("Conigli vivi", len(world.rabbits)),
@@ -435,17 +466,17 @@ class View:
             ("Erba alta", self.tall_grass),
             ("Erba bassa", self.short_grass),
         )):
-            self.text(label, (x, 350 + 24 * i))
-            self.text(str(count), (x + 189, 350 + 24 * i))
+            self.text(label, (x, 404 + 20 * i), TEXT, self.small)
+            self.text(str(count), (x + 189, 404 + 20 * i), TEXT, self.small)
 
-        self.text("Morti", (x, 460), SUBTLE)
+        self.text("Morti", (x, 486), SUBTLE, self.small)
         for i, cause in enumerate((DeathCause.HUNGER, DeathCause.ILLNESS,
                                    DeathCause.OLD_AGE, DeathCause.EPIDEMIC)):
             label = cause.value.capitalize()
             if cause is DeathCause.ILLNESS:
                 label = f"{label} ({ILLNESS_RISK}% al giorno)"
-            self.text(label, (x, 486 + 18 * i), TEXT, self.small)
-            self.text(str(world.deaths[cause]), (x + 189, 486 + 18 * i), TEXT, self.small)
+            self.text(label, (x, 505 + 14 * i), TEXT, self.small)
+            self.text(str(world.deaths[cause]), (x + 189, 505 + 14 * i), TEXT, self.small)
 
         pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
@@ -454,6 +485,9 @@ class View:
             self.text("Premi F5 per ricominciare", (x, 615), TEXT)
         elif rabbit is None:
             self.text("Seleziona un coniglio sulla mappa", (x, 582), SUBTLE, self.small)
+            self.text("Terra marrone · sterile", (x, 612), SUBTLE, self.small)
+            self.text("Laghetto · non attraversabile", (x, 632), SUBTLE, self.small)
+            self.text("Riva umida · ricrescita più probabile", (x, 652), SUBTLE, self.small)
         else:
             born_day, born_tick = calendar_time(rabbit.born_at)
             life_day = rabbit.life_day(world.tick)
@@ -490,7 +524,7 @@ class View:
                                  (caret_x, COMMAND_BOX.bottom - 8))
             self.screen.set_clip(None)
         else:
-            suggerimento = "attendi la risposta..." if attesa else "es. fai piovere a nord, poi Invio"
+            suggerimento = "attendi la risposta..." if attesa else "es. ripristina l’erba a nord"
             self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
 
         righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
@@ -498,6 +532,10 @@ class View:
             colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
                 ACCENT if riga.startswith("Fatto") else TEXT)
             self.text(riga, (x, 806 + 18 * i), colore, self.small)
+        if not game.world.finished:
+            available = game.world.last_restore_day != game.world.day
+            label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
+            self.text(label, (x, 888), ACCENT if available else SUBTLE, self.small)
 
     def draw_speed(self, game: Game):
         self.text("Velocità", (CONTROLS_X, 171), TEXT, self.small)

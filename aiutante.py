@@ -31,7 +31,7 @@ from random import Random
 from azioni import PROBABILITA_RIVA, RAGGIO_RIVA, celle_di, regione_di
 from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
 from world import (
-    FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
+    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_TICK, Terrain,
 )
 
@@ -82,6 +82,9 @@ def stato_in_testo(world):
         if world.epidemic_region:
             righe.append(f"Attenzione: domani epidemia a {world.epidemic_region} "
                          "(ogni coniglio lì muore con probabilità 50%).")
+        else:
+            giorni = EPIDEMIC_INTERVAL - world.season_day % EPIDEMIC_INTERVAL
+            righe.append(f"Prossima epidemia fra {giorni} giorni, nella regione che avrà più conigli.")
     righe.append("regione | conigli | cibo medio (0-100) | erba alta | acqua | meteo")
     for r, s in stato(world).items():
         meteo = s["meteo"] + (f" (ancora {s['giorni_meteo']} giorni)" if s["giorni_meteo"] else "")
@@ -164,6 +167,12 @@ anche lontano dall'acqua.
 - In letargo i conigli di una regione consumano il 40% del cibo per 5 giorni: conviene \
 quando l'erba non basta (inverno). Costa il turno: in quel turno niente acqua né pioggia.
 - Con abbastanza cibo i conigli si riproducono.
+- Metà dei giovani, fra il terzo e il quinto giorno di vita, si allontana dalla colonia \
+in una direzione a caso per circa 30 celle; se lì trova erba resta, altrimenti torna \
+verso l'erba più vicina.
+- Ogni 20 giorni un'epidemia colpisce la regione con più conigli e ne uccide la metà: \
+una colonia divisa fra più regioni perde meno. Preparare acqua o concime nelle regioni \
+vicine a quella della colonia aiuta i giovani a fermarsi lì.
 - Un meteo diverso da normale dura 5 giorni, poi torna normale da solo.
 
 Guarda lo stato del mondo e chiama esattamente uno strumento: l'azione che secondo te \

@@ -1,11 +1,13 @@
 import argparse
 import logging
 import math
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from secrets import randbits
 
 import pygame
 
+from azioni import REGIONI, esegui, meteo_di
 from world import (
     DAYLIGHT_TICKS, LIFESPAN, MAP_SIZE, OLD_AGE, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time,
@@ -49,6 +51,49 @@ TERRAIN_ASSETS = {
     Terrain.TALL_GRASS: "erba-alta.png",
     Terrain.SHORT_GRASS: "erba.png",
 }
+COMMAND_BOX = pygame.Rect(CONTROLS_X, 768, CONTROLS_WIDTH, 30)
+COMMAND_MAX_CHARS = 120
+GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
+
+
+def prepara_interprete(scelta: str):
+    """L'interprete dei comandi: (funzione comando -> (chiamate, testo), nome).
+
+    L'LLM gira in un thread a parte, quindi la funzione non tocca il mondo.
+    Se l'LLM non è disponibile (manca la chiave o il pacchetto openai), il
+    gioco usa la baseline a regole e lo dice nella barra laterale.
+    """
+    if scelta == "llm":
+        try:
+            import sistema_llm
+            sistema_llm.LOG = GAME_LOG   # i comandi del gioco non finiscono nel log della valutazione
+            sistema_llm.configura("groq")
+
+            def llm(comando: str):
+                chiamate = sistema_llm.interpreta(comando)
+                ultima = sistema_llm.interpreta.ultima
+                return chiamate, ultima.get("errore") or ultima.get("testo", "")
+
+            return llm, "LLM (Groq)"
+        except Exception as errore:
+            logging.warning("LLM non disponibile, uso la baseline: %s", errore)
+            nome = "baseline: LLM non disponibile"
+    else:
+        nome = "baseline (regole)"
+    import baseline
+    return (lambda comando: (baseline.interpreta(comando), "")), nome
+
+
+def a_capo(testo: str, font: pygame.font.Font, larghezza: int) -> list[str]:
+    righe, riga = [], ""
+    for parola in testo.split():
+        prova = f"{riga} {parola}".strip()
+        if font.size(prova)[0] <= larghezza or not riga:
+            riga = prova
+        else:
+            righe.append(riga)
+            riga = parola
+    return righe + ([riga] if riga else [])
 
 
 def rabbit_rect(rabbit: Rabbit) -> pygame.Rect:
@@ -61,12 +106,54 @@ def rabbit_rect(rabbit: Rabbit) -> pygame.Rect:
 
 
 class Game:
-    def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS):
+    def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
+                 interprete=None, nome_interprete: str = ""):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
         self.slow_tick_ms = max(SLOW_TICK_MS, tick_ms)
+        self.interprete = interprete
+        self.nome_interprete = nome_interprete
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.comando = ""
+        self.in_attesa = None          # (mondo, comando, future) mentre l'interprete lavora
+        self.messaggi: list[str] = []
         self.reset()
+
+    def invia_comando(self):
+        comando = self.comando.strip()
+        if not comando or self.in_attesa is not None or self.interprete is None:
+            return
+        self.in_attesa = (self.world, comando, self.executor.submit(self.interprete, comando))
+        self.comando = ""
+        self.messaggi = [f"> {comando}", "Il dio ci pensa..."]
+
+    def applica_comando(self):
+        """Quando l'interprete ha risposto, applica le chiamate al mondo.
+
+        Si applica qui, nel thread del gioco, mai nel thread dell'interprete.
+        """
+        if self.in_attesa is None or not self.in_attesa[2].done():
+            return
+        mondo, comando, future = self.in_attesa
+        self.in_attesa = None
+        self.messaggi = [f"> {comando}"]
+        try:
+            chiamate, testo = future.result()
+        except Exception as errore:
+            self.messaggi.append(f"Errore dell'interprete: {errore}")
+            return
+        if mondo is not self.world:
+            self.messaggi.append("Partita ricominciata: comando ignorato.")
+            return
+        for chiamata in chiamate:
+            esito = esegui(self.world, chiamata)
+            prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
+            self.messaggi.append(f"{prefisso} {esito['messaggio']}")
+        if testo:
+            self.messaggi.append(testo)
+        if not chiamate and not testo:
+            self.messaggi.append("Nessuna azione: comando non riconosciuto.")
 
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
@@ -125,10 +212,22 @@ class Game:
     def event(self, event: pygame.event.Event) -> bool:
         if event.type == pygame.QUIT:
             return False
+        if event.type == pygame.TEXTINPUT:
+            if len(self.comando) < COMMAND_MAX_CHARS:
+                self.comando += event.text
+            return True
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
+                if self.comando:           # Esc cancella il comando; a casella vuota esce
+                    self.comando = ""
+                    return True
                 return False
-            self.control(event.key)
+            if event.key == pygame.K_BACKSPACE:
+                self.comando = self.comando[:-1]
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.invia_comando()
+            else:
+                self.control(event.key)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if SPEED_HITBOX.collidepoint(event.pos):
                 self.dragging_speed = True
@@ -150,6 +249,7 @@ class Game:
         return True
 
     def update(self, elapsed_ms: int):
+        self.applica_comando()   # anche in pausa: il comando cambia subito il mondo
         if self.paused:
             return
         self.elapsed_ms += min(elapsed_ms, 2 * self.tick_ms)
@@ -290,6 +390,12 @@ class View:
             if index == tick:
                 pygame.draw.rect(self.screen, TEXT, rect, width=1, border_radius=3)
             self.text(str(index), (rect.x + 10, rect.y - 1), TEXT, self.small)
+        meteo = meteo_di(world)
+        diversi = [f"{meteo[r]} a {r}" for r in REGIONI if meteo[r] != "normale"]
+        if len(set(meteo.values())) == 1:
+            diversi = [] if meteo["nord"] == "normale" else [f"{meteo['nord']} ovunque"]
+        meteo_testo = "Meteo: " + (", ".join(diversi) if diversi else "normale")
+        self.text(a_capo(meteo_testo, self.small, CONTROLS_WIDTH)[0], (x, 326), SUBTLE, self.small)
 
         for i, (label, count) in enumerate((
             ("Conigli vivi", len(world.rabbits)),
@@ -301,13 +407,16 @@ class View:
             self.text(str(count), (x + 189, 350 + 24 * i))
 
         self.text("Morti", (x, 460), SUBTLE)
-        for i, cause in enumerate((DeathCause.HUNGER, DeathCause.OLD_AGE)):
+        for i, cause in enumerate((DeathCause.HUNGER, DeathCause.OLD_AGE, DeathCause.EPIDEMIC)):
             self.text(cause.value.capitalize(), (x, 486 + 22 * i), TEXT, self.small)
             self.text(str(world.deaths[cause]), (x + 189, 486 + 22 * i), TEXT, self.small)
 
         pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
-        if rabbit is None:
+        if world.finished:
+            self.text("Partita finita", (x, 578), RED, self.title)
+            self.text("Premi F5 per ricominciare", (x, 615), TEXT)
+        elif rabbit is None:
             self.text("Seleziona un coniglio sulla mappa", (x, 582), SUBTLE, self.small)
         else:
             born_day, born_tick = calendar_time(rabbit.born_at)
@@ -323,9 +432,30 @@ class View:
             if rabbit.age(world.tick) >= OLD_AGE:
                 self.text("Ultimi due giorni di vita", (x, 728), RED, self.small)
 
-        if world.finished:
-            self.text("Partita finita", (x, 797), RED, self.title)
-            self.text("Premi F5 per ricominciare", (x, 834), TEXT)
+        self.draw_command(game)
+
+    def draw_command(self, game: Game):
+        x = CONTROLS_X
+        self.text(f"Comando divino  ·  {game.nome_interprete}", (x, 746), SUBTLE, self.small)
+        attesa = game.in_attesa is not None
+        pygame.draw.rect(self.screen, CONTROL, COMMAND_BOX, border_radius=6)
+        pygame.draw.rect(self.screen, ACCENT if attesa else "#40515c", COMMAND_BOX, width=1,
+                         border_radius=6)
+        if game.comando:
+            testo = game.comando
+            while self.small.size(testo)[0] > COMMAND_BOX.width - 20 and testo:
+                testo = testo[1:]          # mostra la fine del comando se è lungo
+            cursore = "|" if pygame.time.get_ticks() // 500 % 2 == 0 else ""
+            self.text(testo + cursore, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), TEXT, self.small)
+        else:
+            suggerimento = "attendi la risposta..." if attesa else "es. fai piovere a nord, poi Invio"
+            self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
+
+        righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
+        for i, riga in enumerate(righe[:5]):
+            colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
+                ACCENT if riga.startswith("Fatto") else TEXT)
+            self.text(riga, (x, 806 + 18 * i), colore, self.small)
 
     def draw_speed(self, game: Game):
         self.text("Velocità", (CONTROLS_X, 171), TEXT, self.small)
@@ -381,6 +511,10 @@ def main():
         help="secondi per tick (predefinito: %(default)g)",
     )
     parser.add_argument("--log-events", action="store_true", help="mostra gli eventi nel terminale")
+    parser.add_argument(
+        "--interprete", choices=("llm", "baseline"), default="llm",
+        help="chi traduce i comandi: l'LLM (serve GROQ_API_KEY nel .env) o la baseline a regole",
+    )
     options = parser.parse_args()
     tick_ms = options.tick_seconds * 1000
     if not math.isfinite(tick_ms) or tick_ms < 1:
@@ -388,13 +522,16 @@ def main():
     if options.log_events:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    interprete, nome_interprete = prepara_interprete(options.interprete)
     pygame.display.init()
     pygame.font.init()
+    game = None
     try:
         window = GameWindow()
         pygame.display.set_caption("God Mode · Rabbit Simulator")
+        pygame.key.start_text_input()
         clock = pygame.time.Clock()
-        game = Game(options.seed, round(tick_ms))
+        game = Game(options.seed, round(tick_ms), interprete, nome_interprete)
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)
@@ -406,6 +543,8 @@ def main():
             view.draw(game, window.fullscreen)
             window.present()
     finally:
+        if game is not None:
+            game.executor.shutdown(wait=False, cancel_futures=True)
         pygame.quit()
 
 

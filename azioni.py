@@ -22,15 +22,14 @@ Due funzioni servono al game loop, non agli strumenti:
 Se world.py le usa, deve importarle dentro il metodo (import locale),
 perché azioni.py importa già world.py.
 """
-import math
 from functools import lru_cache
 
 from strumenti import normalizza, valida
-from world import DeathCause, Terrain
+from world import GRASS_REGROWTH, DeathCause, Terrain
 
 REGIONI = ["nord", "sud", "ovest", "est", "centro"]   # "tutto" le comprende tutte
 
-RICRESCITA_GIORNALIERA = 15
+RICRESCITA_GIORNALIERA = GRASS_REGROWTH
 MOLTIPLICATORE_ERBA = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
 CONSUMO_FAME = {"normale": 10, "pioggia": 10, "siccita": 10, "inverno": 15}
 PROBABILITA_EPIDEMIA = 0.5
@@ -138,39 +137,43 @@ def esegui(world, chiamata):
 
 
 # ---------------------------------------------------------------- per il game loop
-def quote_di_ricrescita(meteo, lato, rng=None):
-    """Quante celle ricrescono in ogni regione oggi.
-
-    A ogni regione spettano 15 × (sua parte di mappa) × moltiplicatore del
-    meteo. Il totale si arrotonda all'intero più vicino e si divide con il
-    metodo dei resti più grandi: con tutto il meteo normale il totale resta
-    esattamente 15, come nella regola del motore (PROGETTO.md, sezione 3).
-    A parità di resto (nord e sud, ovest ed est hanno la stessa area) decide
-    il caso, altrimenti la stessa regione vincerebbe ogni giorno.
-    """
+def totale_di_ricrescita(meteo, lato):
+    """Quante celle ricrescono oggi su tutta la mappa: 15 × la media dei
+    moltiplicatori del meteo, pesata per l'area delle regioni, arrotondata.
+    Con tutto il meteo normale fa 15."""
     celle = celle_per_regione(lato)
-    quote = {r: RICRESCITA_GIORNALIERA * len(celle[r]) / (lato * lato) * MOLTIPLICATORE_ERBA[meteo[r]]
-             for r in REGIONI}
-    intere = {r: math.floor(q) for r, q in quote.items()}
-    da_dare = round(sum(quote.values())) - sum(intere.values())
-    spareggio = {r: rng.random() if rng else 0.0 for r in REGIONI}
-    ordine = sorted(REGIONI, key=lambda r: (quote[r] - intere[r], spareggio[r]), reverse=True)
-    for r in ordine[:da_dare]:
-        intere[r] += 1
-    return intere
+    media = sum(len(celle[r]) * MOLTIPLICATORE_ERBA[meteo[r]] for r in REGIONI) / (lato * lato)
+    return round(RICRESCITA_GIORNALIERA * media)
 
 
 def ricrescita_del_giorno(world):
-    """All'inizio di un nuovo giorno: celle di terra scelte a caso tornano
-    erba, secondo le quote del meteo. Restituisce quante sono ricresciute."""
-    lato = world.width
-    totale = 0
-    for regione, n in quote_di_ricrescita(meteo_di(world), lato, world.rng).items():
-        terra = [(x, y) for x, y in celle_per_regione(lato)[regione]
-                 if world.tiles[y][x] is Terrain.SHORT_GRASS]
-        totale += _cambia_terreno(world, world.rng.sample(terra, min(n, len(terra))),
-                                  Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
-    return totale
+    """All'alba alcune celle di terra tornano erba. Restituisce quante.
+
+    Con tutto il meteo normale la regola è identica a quella del motore
+    (PROGETTO.md, sezione 3): fino a 15 celle di terra scelte a caso su
+    tutta la mappa, con la stessa chiamata a world.rng.
+
+    Con un meteo diverso cambiano il totale (totale_di_ricrescita) e la
+    probabilità di ogni cella, che pesa quanto il moltiplicatore della sua
+    regione: più erba dove piove, nessuna dove è inverno.
+    """
+    meteo = meteo_di(world)
+    terra = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
+             if tile is Terrain.SHORT_GRASS]
+    if all(evento == "normale" for evento in meteo.values()):
+        scelte = world.rng.sample(terra, min(RICRESCITA_GIORNALIERA, len(terra)))
+    else:
+        n = totale_di_ricrescita(meteo, world.width)
+        pesate = [(cella, MOLTIPLICATORE_ERBA[meteo[regione_di(*cella, world.width)]]) for cella in terra]
+        pesate = [(cella, peso) for cella, peso in pesate if peso > 0]
+        # estrazione pesata senza ripetizioni: chiave casuale u^(1/peso), si tengono le più alte
+        chiavi = [(world.rng.random() ** (1 / peso), cella) for cella, peso in pesate]
+        scelte = [cella for _, cella in sorted(chiavi, reverse=True)[:n]]
+    for x, y in scelte:
+        world.tiles[y][x] = Terrain.TALL_GRASS
+    if terra:
+        world.terrain_version += 1   # come World.regrow_grass
+    return len(scelte)
 
 
 def consumo_fame(world, rabbit):

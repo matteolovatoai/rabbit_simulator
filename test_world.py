@@ -18,7 +18,7 @@ class WorldTests(unittest.TestCase):
         for first, second in combinations(world.rabbits, 2):
             self.assertGreaterEqual(abs(first.x - second.x) + abs(first.y - second.y), 10)
 
-    def test_mortality_rolls_once_per_individual_day_even_after_reaching_the_cap(self):
+    def test_disease_uses_world_days_and_old_age_uses_individual_days(self):
         self.assertEqual([calendar_time(t) for t in range(8)],
                          [(1, tick) for tick in range(8)])
         for born_at in range(8, 16):
@@ -32,32 +32,26 @@ class WorldTests(unittest.TestCase):
                     patch.object(world, "daytime_actions"),
                     patch.object(world.rng, "random", return_value=0.99) as roll,
                 ):
-                    for age in range(1, 273):
+                    for age in range(1, 217):
                         rabbit.food = 100
                         world.step()
                         self.assertIn(rabbit, world.rabbits)
                         self.assertEqual(rabbit.life_day(world.tick), age // 8 + 1)
-                        self.assertEqual(roll.call_count, age // 8 + 1)
+                        illness_rolls = world.tick // 8 - born_at // 8
+                        old_age_rolls = max(0, age // 8 - 14)
+                        self.assertEqual(roll.call_count, illness_rolls + old_age_rolls)
                 self.assertEqual(world.deaths[DeathCause.OLD_AGE], 0)
                 birth_day, birth_tick = calendar_time(born_at)
-                self.assertEqual(calendar_time(world.tick), (birth_day + 34, birth_tick))
+                self.assertEqual(calendar_time(world.tick), (birth_day + 27, birth_tick))
 
-    def test_daily_risk_and_transition_from_illness_to_old_age(self):
-        for day, risk, cause in (
-            (1, 0, DeathCause.ILLNESS),
-            (2, 2, DeathCause.ILLNESS),
-            (14, 26, DeathCause.ILLNESS),
-            (15, 28, DeathCause.OLD_AGE),
-            (16, 32, DeathCause.OLD_AGE),
-            (32, 96, DeathCause.OLD_AGE),
-            (33, 99, DeathCause.OLD_AGE),
-            (34, 99, DeathCause.OLD_AGE),
-        ):
+    def test_old_age_rises_by_ten_points_from_day_sixteen_and_caps_at_99(self):
+        for day, risk in ((15, 0), (16, 10), (17, 20), (24, 90), (25, 99), (26, 99)):
             for roll in (risk - 1, risk) if risk else (0,):
                 world = World()
+                world.tick = 1
                 rabbit = world.new_rabbit(3, 3)
                 world.rabbits = [rabbit]
-                world.tick = max(0, (day - 1) * 8 - 1)
+                world.tick = rabbit.born_at + (day - 1) * 8 - 1
                 dies = roll < risk
                 with (
                     self.subTest(day=day, roll=roll),
@@ -66,10 +60,39 @@ class WorldTests(unittest.TestCase):
                 ):
                     world.step()
                     self.assertEqual(world.finished, dies)
-                    self.assertEqual(world.deaths[cause], int(dies))
+                    self.assertEqual(world.deaths[DeathCause.OLD_AGE], int(dies))
                     self.assertEqual(actions.call_args.args[0], [] if dies else [rabbit])
 
-    def test_newborn_has_zero_risk_at_first_check_and_can_die_on_day_two(self):
+    def test_disease_at_first_tick_and_dawn_has_fixed_two_percent_risk(self):
+        for tick in (1, 8, 16):
+            for roll, dies in ((0.019, True), (0.02, False)):
+                with self.subTest(tick=tick, roll=roll):
+                    world = World()
+                    rabbit = world.new_rabbit(3, 3)
+                    world.rabbits = [rabbit]
+                    world.tick = tick - 1
+                    with (
+                        patch.object(world.rng, "random", return_value=roll) as draw,
+                        patch.object(world, "daytime_actions"),
+                    ):
+                        world.step()
+                    draw.assert_called_once_with()
+                    self.assertEqual(world.finished, dies)
+                    self.assertEqual(world.deaths[DeathCause.ILLNESS], int(dies))
+
+    def test_illness_is_checked_before_old_age_when_they_coincide(self):
+        for rolls, cause in (([0.01], DeathCause.ILLNESS), ([0.02, 0.09], DeathCause.OLD_AGE)):
+            with self.subTest(cause=cause):
+                world = World()
+                world.rabbits = [world.new_rabbit(3, 3)]
+                world.tick = 119
+                with patch.object(world.rng, "random", side_effect=rolls) as draw:
+                    world.step()
+                self.assertEqual(draw.call_count, len(rolls))
+                self.assertTrue(world.finished)
+                self.assertEqual(world.deaths, {cause: 1})
+
+    def test_newborn_is_first_checked_for_illness_at_the_next_world_dawn(self):
         world, parent = self.rabbit_at_next_age(age=16)
         parent.food = 60
         with patch.object(world.rng, "random", return_value=0.99):
@@ -77,19 +100,17 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(world.births, 1)
         _, child = world.rabbits
         self.assertEqual(child.born_at, world.tick)
+        world.rabbits = [child]
         with (
             patch.object(world.rng, "random", return_value=0.0) as roll,
             patch.object(world, "daytime_actions"),
         ):
+            while world.tick < 23:
+                world.step()
+                self.assertIn(child, world.rabbits)
+            roll.assert_not_called()
             world.step()
-        roll.assert_called_once_with()
-        self.assertIn(child, world.rabbits)
-        self.assertEqual(world.deaths[DeathCause.ILLNESS], 0)
-
-        world.rabbits = [child]
-        world.tick = child.born_at + 7
-        with patch.object(world.rng, "random", return_value=0.0):
-            world.step()
+            roll.assert_called_once_with()
         self.assertTrue(world.finished)
         self.assertEqual(world.deaths[DeathCause.ILLNESS], 1)
 

@@ -10,7 +10,8 @@ DAYLIGHT_TICKS = 5
 MATURE_AGE = 2 * TICKS_PER_DAY
 END_OF_LONG_MOVES = 5 * TICKS_PER_DAY
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
-OLD_AGE_DAY = 15
+ILLNESS_RISK = 2
+OLD_AGE_DAY = 16
 MAP_SIZE = 128
 INITIAL_RABBITS = 5
 INITIAL_DISTANCE = 10
@@ -32,10 +33,8 @@ def calendar_time(tick: int) -> tuple[int, int]:
     return day + 1, tick_of_day
 
 
-def daily_mortality_risk(life_day: int) -> int:
-    days_at_lower_rate = min(life_day, OLD_AGE_DAY) - 1
-    days_at_higher_rate = max(0, life_day - OLD_AGE_DAY)
-    return min(99, 2 * days_at_lower_rate + 4 * days_at_higher_rate)
+def old_age_risk(life_day: int) -> int:
+    return min(99, 10 * max(0, life_day - OLD_AGE_DAY + 1))
 
 
 class Terrain(Enum):
@@ -141,14 +140,11 @@ class World:
         self.deaths[cause] += 1
         logger.info("tick %d · coniglio %d · morte per %s", self.tick, rabbit.id, cause.value)
 
-    def daily_death_cause(self, rabbit: Rabbit) -> DeathCause | None:
-        age = rabbit.age(self.tick)
-        if age != 1 and (age < TICKS_PER_DAY or age % TICKS_PER_DAY != 0):
-            return None
-        life_day = rabbit.life_day(self.tick)
-        if self.rng.random() >= daily_mortality_risk(life_day) / 100:
-            return None
-        return DeathCause.OLD_AGE if life_day >= OLD_AGE_DAY else DeathCause.ILLNESS
+    def dies_of_old_age(self, rabbit: Rabbit) -> bool:
+        if rabbit.age(self.tick) % TICKS_PER_DAY != 0:
+            return False
+        risk = old_age_risk(rabbit.life_day(self.tick))
+        return risk > 0 and self.rng.random() < risk / 100
 
     def regrow_grass(self):
         # Import locale perché le azioni usano i tipi del motore.
@@ -231,15 +227,24 @@ class World:
             return
 
         self.tick += 1
-        active = []
+        dawn = self.tick % TICKS_PER_DAY == 0
+        check_illness = self.tick == 1 or dawn
+        illness_survivors = []
         for rabbit in self.rabbits:
             if self.tiles[rabbit.y][rabbit.x] is Terrain.WATER:
                 self.record_death(rabbit, DeathCause.DROWNING)
-            elif (cause := self.daily_death_cause(rabbit)) is not None:
-                self.record_death(rabbit, cause)
+            elif check_illness and self.rng.random() < ILLNESS_RISK / 100:
+                self.record_death(rabbit, DeathCause.ILLNESS)
+            else:
+                illness_survivors.append(rabbit)
+
+        active = []
+        for rabbit in illness_survivors:
+            if self.dies_of_old_age(rabbit):
+                self.record_death(rabbit, DeathCause.OLD_AGE)
             else:
                 active.append(rabbit)
-        if self.tick % TICKS_PER_DAY == 0:
+        if dawn:
             self.regrow_grass()
 
         occupied = {rabbit.position for rabbit in active}

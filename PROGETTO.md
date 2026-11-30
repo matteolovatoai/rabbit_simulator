@@ -94,9 +94,9 @@ Il giorno di vita 1 comincia alla nascita. Ogni 8 passi trascorsi dalla nascita 
 
 La possibilità di riprodursi nella tabella richiede anche tutte le condizioni della sezione 8.
 
-Il rischio di morte parte dallo 0% il primo giorno di vita e cresce di 2 punti percentuali al giorno fino al giorno 15, quando raggiunge il 28%. Dal giorno 16 aumenta di 4 punti percentuali al giorno. È del 32% al giorno 16, del 96% al giorno 32 e resta al 99% dal giorno 33 in poi.
+Ogni coniglio vivo ha un rischio fisso del 2% di morire per malattia al primo passo elaborato di ogni giorno del mondo. Il primo sorteggio avviene al passo globale 1. Dal secondo giorno il sorteggio avviene all'alba, al passo 0 del giorno.
 
-Il motore effettua un solo sorteggio per coniglio prima delle azioni, al primo passo attivo per il giorno 1 e all'inizio di ogni giorno di vita successivo. Una morte dovuta al sorteggio conta come malattia nei giorni 1–14 e come vecchiaia dal giorno 15. Da quel giorno un teschio rosso indica i conigli anziani ancora vivi.
+Il rischio di morte per vecchiaia è del 10% all'inizio del giorno di vita 16 e aumenta di 10 punti percentuali all'inizio di ciascun giorno di vita successivo, fino al 99% dal giorno 25 in poi. Dal giorno 16 un teschio rosso indica i conigli anziani ancora vivi. Se i controlli coincidono, il motore sorteggia prima la malattia, poi la vecchiaia per i sopravvissuti.
 
 ## 5. Stato del coniglio
 
@@ -158,8 +158,8 @@ Il figlio nasce con 100 punti di cibo, al giorno di vita 1 e con zero pasti. Occ
 Le cause di morte sono:
 
 - **Fame** se il coniglio inizia il passo con 0 punti di cibo e lo conclude senza mangiare.
-- **Malattia** se il sorteggio giornaliero causa la morte nei giorni di vita 1–14.
-- **Vecchiaia** se il sorteggio giornaliero causa la morte dal giorno di vita 15.
+- **Malattia** se il coniglio muore nel sorteggio del 2% all'inizio del giorno del mondo.
+- **Vecchiaia** se il coniglio muore nel sorteggio all'inizio di un giorno di vita dal 16° in poi.
 - **Annegamento:** trasformazione in acqua della cella occupata.
 - **Epidemia** se il coniglio muore per una catastrofe di tipo epidemia (sezione 13.3).
 
@@ -172,7 +172,7 @@ Quando non rimane alcun coniglio vivo, la simulazione si ferma e mostra un messa
 L'ordine concordato è aggiornamento del tempo, controllo della mortalità e ricrescita, azioni, riproduzione e consumo del cibo. Le due scansioni del movimento sono entrambe parte della fase delle azioni.
 
 1. **Determinare tempo ed età.** Ricavare la fase giorno/notte e i giorni di vita dal contatore dei passi e dai tempi di nascita.
-2. **Applicare mortalità e ricrescita.** Effettuare il sorteggio per malattia o vecchiaia al primo passo attivo e all'inizio di ogni giorno di vita successivo. Se inizia un nuovo giorno del mondo, applicare la ricrescita dell'erba.
+2. **Applicare mortalità e ricrescita.** Al primo passo elaborato di ogni giorno del mondo, verificare la malattia. Per i sopravvissuti che iniziano un giorno di vita dal 16° in poi, verificare la vecchiaia. A ogni nuova alba applicare la ricrescita dell'erba.
 3. **Preparare i conigli attivi.** Considerare i conigli vivi presenti prima delle nuove nascite. Di giorno, ordinarli casualmente per la scansione delle azioni.
 4. **Eseguire le azioni diurne.** Per ogni coniglio scegliere pasto o movimento secondo le regole. Aggiornare subito terreno e occupazione. Raccogliere i conigli senza movimento possibile nella seconda lista.
 5. **Ricontrollare i bloccati.** Scorrere una sola volta la seconda lista. Di notte saltare entrambe le scansioni: i conigli dormono.
@@ -211,7 +211,7 @@ Le verifiche del motore devono includere i seguenti comportamenti:
 - Nessun pasto in passi consecutivi e nessun movimento o pasto notturno.
 - Cibo consumato una sola volta per passo, anche per chi viene ricontrollato, con un passo di margine quando la riserva arriva a 0.
 - Un coniglio inizialmente bloccato può usare uno spazio liberato nella prima scansione; dopo la seconda non ci sono altri tentativi.
-- Riproduzione disponibile dal passo di vita 16 al 55. Un solo sorteggio di mortalità per giorno di vita, con passaggio da malattia a vecchiaia e teschio dal giorno 15.
+- Riproduzione disponibile dal passo di vita 16 al 55. Sorteggio per malattia al primo passo elaborato di ogni giorno del mondo. Sorteggio per vecchiaia e indicatore di età dal giorno di vita 16.
 - Nascita dopo un singolo pasto che lascia almeno 90 punti di cibo al genitore, con una cella libera. La nascita costa 40 punti e blocca il movimento del genitore fino all'alba successiva.
 - Cucciolo sazio e attivo dal passo successivo alla nascita.
 - Ricrescita di massimo 5 celle al giorno. L'acqua resta esclusa e il coniglio annega se la sua cella diventa acqua.

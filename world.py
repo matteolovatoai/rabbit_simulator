@@ -18,6 +18,7 @@ INITIAL_DISTANCE = 10
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
+WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
 HUNGER_PER_TICK = 5
 WINTER_HUNGER_PER_TICK = 15
 FOOD_PER_MEAL = 30
@@ -90,6 +91,8 @@ class World:
     deaths: Counter[DeathCause] = field(init=False, default_factory=Counter)
     terrain_version: int = field(init=False, default=0)
     meteo: dict[str, str] = field(init=False, default_factory=lambda: dict.fromkeys(REGIONS, "normale"))
+    # regione -> ultimo passo in cui vale il meteo; dopo torna "normale"
+    meteo_fine: dict[str, int] = field(init=False, default_factory=dict)
     next_id: int = field(init=False, default=1, repr=False)
 
     def __post_init__(self):
@@ -250,6 +253,14 @@ class World:
         self.births += len(newborns)
         return newborns
 
+    def expire_weather(self):
+        """Le regioni il cui meteo è durato WEATHER_DAYS giorni tornano normali."""
+        for region, last_tick in list(self.meteo_fine.items()):
+            if self.tick > last_tick:
+                self.meteo[region] = "normale"
+                del self.meteo_fine[region]
+                logger.info("tick %d · meteo di nuovo normale a %s", self.tick, region)
+
     def step(self):
         from azioni import consumo_fame
 
@@ -257,6 +268,7 @@ class World:
             return
 
         self.tick += 1
+        self.expire_weather()
         dawn = self.tick % TICKS_PER_DAY == 0
         check_illness = self.tick == 1 or dawn
         illness_survivors = []

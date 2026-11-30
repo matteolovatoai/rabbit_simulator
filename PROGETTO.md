@@ -230,7 +230,7 @@ Il validatore impedisce azioni non supportate e richieste di aggiramento delle r
 | Strumento | Argomenti | Cosa fa |
 |---|---|---|
 | `ripristina_erba` | regione | riporta a erba tutte le celle di terra della regione. |
-| `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione | cambia il meteo della regione, finché il giocatore non lo cambia di nuovo. |
+| `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione | cambia il meteo della regione per 5 giorni, poi torna normale. |
 | `catastrofe` | tipo (epidemia, incendio), regione | colpisce la regione una volta sola, nel momento del comando. |
 
 La regione è una fra nord, sud, est, ovest, centro e tutto. I conigli sono gli abitanti del mondo: nessuno strumento li aggiunge. L'acqua esiste come terreno (sezione 3), ma il giocatore non può ancora crearla.
@@ -239,7 +239,7 @@ Il centro è il quadrato del terzo centrale, dalle righe e colonne 42 a 85. Le a
 
 ### 13.2 Effetti del meteo
 
-Ogni regione ha il suo meteo, che all'inizio è normale. Il meteo resta finché il giocatore non lo cambia: «torna il bel tempo» equivale a `normale`.
+Ogni regione ha il suo meteo, che all'inizio è normale. Un meteo diverso da normale dura **5 giorni** (`WEATHER_DAYS`, 40 passi) dal comando, cioè 5 albe di ricrescita, poi la regione torna normale da sola (`World.expire_weather`, all'inizio di ogni passo). Un nuovo comando sulla stessa regione fa ripartire i 5 giorni; «torna il bel tempo» equivale a `normale` e toglie subito il meteo. La barra laterale mostra i giorni che restano. Se tutti i conigli muoiono il mondo smette di avanzare, e con lui il conto dei giorni.
 
 Il limite giornaliero parte da 5 celle e viene moltiplicato per la media dei moltiplicatori, ponderata per l'area delle regioni. Il motore arrotonda il risultato all'intero più vicino e sceglie le celle di terra senza duplicati. Ogni cella è più o meno probabile in base al moltiplicatore della sua regione. Le celle in inverno sono escluse.
 

@@ -25,8 +25,8 @@ from functools import lru_cache
 
 from strumenti import normalizza, valida
 from world import (
-    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, WINTER_HUNGER_PER_TICK,
-    DeathCause, Terrain, World,
+    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
+    WINTER_HUNGER_PER_TICK, DeathCause, Terrain, World,
 )
 from world import REGIONS as REGIONI
 
@@ -85,11 +85,19 @@ def ripristina_erba(world, regione):
 
 
 def cambia_meteo(world, evento, regione):
-    """Il meteo resta finché il giocatore non lo cambia di nuovo."""
+    """Il meteo dura WEATHER_DAYS giorni (5) dal comando, poi la regione torna
+    normale (World.expire_weather). Un nuovo comando fa ripartire i 5 giorni;
+    "normale" toglie subito il meteo."""
+    ultimo_passo = world.tick + WEATHER_DAYS * TICKS_PER_DAY
     for r in REGIONI:
         if regione in ("tutto", r):
             world.meteo[r] = evento
-    return {"messaggio": f"meteo {evento} ({regione})"}
+            if evento == "normale":
+                world.meteo_fine.pop(r, None)
+            else:
+                world.meteo_fine[r] = ultimo_passo
+    durata = "" if evento == "normale" else f" per {WEATHER_DAYS} giorni"
+    return {"messaggio": f"meteo {evento}{durata} ({regione})"}
 
 
 def catastrofe(world, tipo, regione):

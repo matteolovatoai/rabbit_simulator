@@ -10,8 +10,11 @@ Cinque aiutanti, tutti con la stessa firma `aiutante(world, memoria) -> [chiamat
 - nessuno   non fa niente (il pavimento)
 - a_caso    azione e regione a caso fra quelle ammesse
 - regole    la baseline: se c'è inverno o siccità dove ci sono conigli, meteo
-            normale nella più popolata di quelle regioni; nella stagione
-            invernale, letargo nella più popolata; altrimenti un fiume
+            normale nella più popolata di quelle regioni; un fiume nella più
+            popolata, se non ha acqua; una tana nella regione abitata, in
+            inverno o a 5 giorni dall'inverno, con più conigli senza posto in
+            tana; letargo nella regione abitata in inverno più popolata;
+            altrimenti un fiume
             nella regione più popolata senza acqua; se hanno tutte acqua,
             pioggia nella più popolata
 - llm       un LLM (Groq) che legge lo stato del mondo e chiama uno strumento
@@ -59,6 +62,7 @@ def stato(world):
         conigli = per_regione[r]
         fine = world.meteo_fine.get(r)
         fine_letargo = getattr(world, "letargo_fine", {}).get(r)
+        tane = sum(cella in world.tane for cella in celle)
         out[r] = {
             "conigli": len(conigli),
             "cibo_medio": round(sum(c.food for c in conigli) / len(conigli)) if conigli else None,
@@ -67,6 +71,7 @@ def stato(world):
             "acqua_pct": round(100 * acqua / len(celle)),
             "meteo": world.meteo[r],
             "giorni_meteo": -(-(fine - world.tick) // TICKS_PER_DAY) if fine is not None else 0,
+            "posti_tana": tane,
             "giorni_letargo": (-(-(fine_letargo - world.tick) // TICKS_PER_DAY)
                                if fine_letargo is not None and fine_letargo >= world.tick else 0),
         }
@@ -76,9 +81,11 @@ def stato(world):
 def stato_in_testo(world):
     giorno = world.tick // TICKS_PER_DAY + 1
     righe = [f"Giorno {giorno}. Conigli vivi: {len(world.rabbits)}."]
-    if getattr(world, "survival", False):   # la sfida invernale del gioco: stagioni ed epidemie
-        righe.append(f"Stagione: {world.season}, fra {world.days_until_season} giorni "
-                     f"{world.next_season}. L'erba ricresce di meno d'inverno e di più in primavera.")
+    if getattr(world, "survival", False):   # la sfida del gioco: stagioni per regione ed epidemie
+        stagioni = ", ".join(f"{r} {world.season_of(r)} (poi {world.next_season_of(r)})"
+                             for r in REGIONI_AIUTANTE if world.season_of(r))
+        righe.append(f"Stagioni: {stagioni}; il centro non ha stagione. Le stagioni ruotano fra "
+                     f"{world.days_until_season} giorni.")
         if world.epidemic_region:
             righe.append(f"Attenzione: domani epidemia a {world.epidemic_region} "
                          "(ogni coniglio lì muore con probabilità 50%).")
@@ -90,6 +97,8 @@ def stato_in_testo(world):
         meteo = s["meteo"] + (f" (ancora {s['giorni_meteo']} giorni)" if s["giorni_meteo"] else "")
         if s["giorni_letargo"]:
             meteo += f", letargo (ancora {s['giorni_letargo']} giorni)"
+        if s["posti_tana"]:
+            meteo += f", tane per {s['posti_tana']} conigli"
         cibo = "-" if s["cibo_medio"] is None else s["cibo_medio"]
         righe.append(f"{r} | {s['conigli']} | {cibo} | {s['erba_alta']} celle "
                      f"({s['erba_alta_pct']}%) | {s['acqua_pct']}% | {meteo}")
@@ -118,10 +127,21 @@ def regole(world, memoria=None):
     if brutto:
         r = max(brutto, key=lambda r: s[r]["conigli"])
         return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": r}}]
-    if getattr(world, "survival", False) and world.season == "Inverno":
-        r = max(abitate, key=lambda r: s[r]["conigli"])
-        if not s[r]["giorni_letargo"]:
-            return [{"tool": "letargo", "args": {"regione": r}}]
+    piu_popolata = max(abitate, key=lambda r: s[r]["conigli"])
+    if s[piu_popolata]["acqua_pct"] == 0:   # prima di tutto da mangiare dove c'è la colonia
+        return [{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": piu_popolata}}]
+    sfida = getattr(world, "survival", False)
+    inverno = [r for r in abitate if sfida and world.season_of(r) == "Inverno"]
+    inverno_vicino = inverno + [r for r in abitate if sfida and world.next_season_of(r) == "Inverno"
+                                and world.days_until_season <= 5]
+    senza_posto = [r for r in inverno_vicino if s[r]["conigli"] > s[r]["posti_tana"]]
+    if senza_posto:
+        r = max(senza_posto, key=lambda r: s[r]["conigli"] - s[r]["posti_tana"])
+        return [{"tool": "scava_tane", "args": {"regione": r}}]
+    senza_letargo = [r for r in inverno if not s[r]["giorni_letargo"]]
+    if senza_letargo:
+        r = max(senza_letargo, key=lambda r: s[r]["conigli"])
+        return [{"tool": "letargo", "args": {"regione": r}}]
     senza_acqua = [r for r in abitate if s[r]["acqua_pct"] == 0]
     if senza_acqua:
         r = max(senza_acqua, key=lambda r: s[r]["conigli"])
@@ -140,6 +160,9 @@ DESCRIZIONI = {
     "concime": "Per 5 giorni l'erba bassa di tutta la regione ricresce anche lontano "
                "dall'acqua: ogni giorno il 5% torna alta (meno d'inverno). Non annega nessuno "
                "e non blocca i conigli.",
+    "scava_tane": "Scava una tana da 49 posti nella regione, vicino ai conigli che ci vivono. Le tane restano "
+                  "per sempre. Chi è in una tana non consuma cibo; d'inverno i conigli vanno "
+                  "nella tana libera più vicina (entro 40 passi) e ci restano fino alla primavera.",
     "letargo": "Per 5 giorni i conigli della regione stanno nelle tane e consumano solo il 40% "
                "del cibo. Serve a passare l'inverno, quando l'erba non ricresce.",
 }
@@ -160,9 +183,16 @@ giorno su tutta la mappa.
 torna alta con probabilità {round(PROBABILITA_RIVA * 100)}%.
 - La ricrescita raddoppia con la pioggia, scende a un terzo con la siccità, si ferma con \
 l'inverno; cambia anche con la stagione.
+- Ogni regione esterna ha la sua stagione e ogni 15 giorni le stagioni ruotano in senso \
+orario (nord, est, sud, ovest); il centro non ha stagione. D'inverno l'erba ricresce \
+pochissimo, in primavera il doppio: i conigli possono spostarsi verso la regione dove \
+sta arrivando la primavera.
 - L'acqua non si attraversa e non si toglie: i conigli devono arrivarci a piedi.
 - Il concime fa ricrescere un po' d'erba (5% al giorno) in tutta una regione per 5 giorni, \
 anche lontano dall'acqua.
+- Le tane salvano dall'inverno: chi è in tana non consuma cibo, e d'inverno i conigli ci vanno \
+da soli. Ogni tana ha 49 posti e chi non trova posto resta fuori a cercare erba. Una colonia \
+grande ha bisogno di più tane, scavate prima che l'inverno arrivi, vicino a dove vivono i conigli.
 - Il fiume ha dei guadi ogni 25 celle: i conigli lo attraversano lì.
 - In letargo i conigli di una regione consumano il 40% del cibo per 5 giorni: conviene \
 quando l'erba non basta (inverno). Costa il turno: in quel turno niente acqua né pioggia.

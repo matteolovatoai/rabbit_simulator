@@ -238,7 +238,7 @@ def ricrescita_concime(world):
     attive = [r for r, fine in getattr(world, "concime_fine", {}).items() if world.tick <= fine]
     n = 0
     for r in attive:
-        p = PROBABILITA_CONCIME * world.grass_season_factor * GRASS_WEATHER_MULTIPLIER[world.meteo[r]]
+        p = PROBABILITA_CONCIME * world.season_factor(r) * GRASS_WEATHER_MULTIPLIER[world.meteo[r]]
         for x, y in celle_di(r, world.width):
             if world.tiles[y][x] is Terrain.SHORT_GRASS and world.rng.random() < p:
                 world.tiles[y][x] = Terrain.TALL_GRASS
@@ -246,6 +246,45 @@ def ricrescita_concime(world):
     if n:
         world.terrain_version += 1
     return n
+
+
+RAGGIO_TANA = 4   # una tana è un cerchio di raggio 4: 49 celle, un coniglio per cella
+
+
+@lru_cache(maxsize=16)
+def _centri_tana(lato, regione):
+    """Le celle della regione dove una tana di raggio RAGGIO_TANA ci sta tutta dentro."""
+    dentro = set(celle_di(regione, lato))
+    r = RAGGIO_TANA
+    cerchio = [(dx, dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1) if dx * dx + dy * dy <= r * r]
+    return [(x, y) for x, y in celle_di(regione, lato)
+            if all((x + dx, y + dy) in dentro for dx, dy in cerchio)], tuple(cerchio)
+
+
+def scava_tane(world, regione):
+    """Una tana di 49 celle nella regione, il più vicino possibile ai conigli
+    che ci vivono (a caso se la regione è vuota), senza acqua e senza
+    sovrapporsi alle tane che ci sono già. Le tane restano per sempre; chi è in una
+    cella di tana non consuma cibo (consumo_fame) e d'inverno, nella sfida, i
+    conigli ci vanno e ci restano fino alla primavera (World.daytime_actions)."""
+    centri, cerchio = _centri_tana(world.width, regione)
+    abitanti = [c for c in world.rabbits if regione in ("tutto", regione_di(c.x, c.y, world.width))]
+    if abitanti:   # vicino ai conigli della regione: prima i centri più vicini al loro baricentro
+        mx = sum(c.x for c in abitanti) / len(abitanti)
+        my = sum(c.y for c in abitanti) / len(abitanti)
+        ordine = sorted(centri, key=lambda c: (c[0] - mx) ** 2 + (c[1] - my) ** 2)
+    else:
+        ordine = world.rng.sample(centri, len(centri))
+    for cx, cy in ordine:
+        celle = [(cx + dx, cy + dy) for dx, dy in cerchio]
+        if all(world.tiles[y][x] is not Terrain.WATER for x, y in celle) and not set(celle) & world.tane:
+            break
+    else:
+        return {"messaggio": f"nessun posto per una tana ({regione})"}
+    nuove = len(set(celle) - world.tane)
+    world.tane.update(celle)
+    world.terrain_version += 1
+    return {"messaggio": f"tana ({regione}): {nuove} posti nuovi, {len(world.tane)} in tutto"}
 
 
 def in_letargo(world, rabbit):
@@ -256,7 +295,7 @@ def in_letargo(world, rabbit):
 
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
           "catastrofe": catastrofe, "crea_acqua": crea_acqua, "letargo": letargo,
-          "concime": concime}
+          "concime": concime, "scava_tane": scava_tane}
 
 
 def esegui(world: World, chiamata, strumenti=STRUMENTI):
@@ -286,29 +325,34 @@ def esegui(world: World, chiamata, strumenti=STRUMENTI):
 
 
 # ---------------------------------------------------------------- per il game loop
-def totale_di_ricrescita(meteo, lato, fattore_stagione=1.0):
-    """La base giornaliera moltiplicata per la media dei pesi del meteo."""
-    celle = celle_per_regione(lato)
-    media = sum(len(celle[r]) * GRASS_WEATHER_MULTIPLIER[meteo[r]] for r in REGIONI) / (lato * lato)
-    return round(GRASS_REGROWTH * media * fattore_stagione)
+def _peso_regione(world, regione):
+    """Meteo per stagione della regione: quanto vi ricresce l'erba rispetto al normale."""
+    return GRASS_WEATHER_MULTIPLIER[world.meteo[regione]] * world.season_factor(regione)
+
+
+def totale_di_ricrescita(world):
+    """La base giornaliera moltiplicata per la media dei pesi delle regioni."""
+    celle = celle_per_regione(world.width)
+    media = sum(len(celle[r]) * _peso_regione(world, r) for r in REGIONI) / (world.width ** 2)
+    return round(GRASS_REGROWTH * media)
 
 
 def ricrescita_del_giorno(world):
     """All'alba alcune celle di terra tornano erba. Restituisce quante.
 
-    Stagione e meteo determinano il totale. Pioggia e prato umido aumentano
+    La stagione e il meteo di ogni regione determinano il totale. Pioggia e prato umido aumentano
     il peso delle celle idonee nell'estrazione.
     """
     meteo = world.meteo
     terra = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
              if tile is Terrain.SHORT_GRASS]
-    fattore = world.grass_season_factor
-    if all(evento == "normale" for evento in meteo.values()) and not world.wet_tiles:
-        scelte = world.rng.sample(terra, min(round(GRASS_REGROWTH * fattore), len(terra)))
+    pesi = {r: _peso_regione(world, r) for r in REGIONI}
+    if all(peso == 1 for peso in pesi.values()) and not world.wet_tiles:
+        scelte = world.rng.sample(terra, min(GRASS_REGROWTH, len(terra)))
     else:
-        n = totale_di_ricrescita(meteo, world.width, fattore)
+        n = totale_di_ricrescita(world)
         pesate = [
-            (cella, GRASS_WEATHER_MULTIPLIER[meteo[regione_di(*cella, world.width)]]
+            (cella, pesi[regione_di(*cella, world.width)]
              * (PESO_PRATO_UMIDO if cella in world.wet_tiles else 1))
             for cella in terra
         ]
@@ -325,7 +369,7 @@ def ricrescita_del_giorno(world):
 
 
 RAGGIO_RIVA = 3        # celle di distanza dall'acqua (anche in diagonale)
-PROBABILITA_RIVA = 0.5  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
+PROBABILITA_RIVA = 0.25  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
 
 
 def celle_di_riva(world):
@@ -343,23 +387,33 @@ def celle_di_riva(world):
     return sorted(riva)
 
 
-ERBA_SPARSA = 40   # celle al giorno nella sfida, per il fattore di stagione
+CERCHI_ERBA = 5          # cerchi d'erba al giorno su tutta la mappa, nella sfida
+RAGGIO_CERCHIO_ERBA = 3  # 29 celle per cerchio
 
 
 def ricrescita_sparsa(world):
-    """Solo nella sfida a mappa vuota: all'alba ERBA_SPARSA celle di erba bassa
-    a caso su tutta la mappa (per il fattore di stagione) tornano alte, così
-    lontano dall'acqua i prati si riempiono piano e i conigli hanno un motivo
-    per allontanarsi dalla riva. Restituisce quante celle sono ricresciute."""
-    n = round(ERBA_SPARSA * world.grass_season_factor)
-    bassa = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
-             if tile is Terrain.SHORT_GRASS]
-    scelte = world.rng.sample(bassa, min(n, len(bassa)))
-    for x, y in scelte:
-        world.tiles[y][x] = Terrain.TALL_GRASS
-    if scelte:
+    """Solo nella sfida: all'alba nascono in media CERCHI_ERBA cerchi d'erba di
+    raggio 3 in punti a caso della mappa. Ogni regione ne riceve in proporzione
+    alla sua area e al fattore della sua stagione (il doppio in primavera, quasi
+    nessuno d'inverno). Nel cerchio l'erba bassa torna alta; acqua e terra
+    sterile non cambiano. Sono macchie d'erba lontane dall'acqua che danno ai
+    conigli un motivo per spostarsi. Restituisce quante celle sono ricresciute."""
+    r = RAGGIO_CERCHIO_ERBA
+    cerchio = [(dx, dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1) if dx * dx + dy * dy <= r * r]
+    n = 0
+    for regione, celle in celle_per_regione(world.width).items():
+        attesi = CERCHI_ERBA * len(celle) / world.width ** 2 * world.season_factor(regione)
+        quanti = int(attesi) + (world.rng.random() < attesi - int(attesi))
+        for _ in range(quanti):
+            cx, cy = world.rng.choice(celle)
+            for dx, dy in cerchio:
+                x, y = cx + dx, cy + dy
+                if world.in_bounds(x, y) and world.tiles[y][x] is Terrain.SHORT_GRASS:
+                    world.tiles[y][x] = Terrain.TALL_GRASS
+                    n += 1
+    if n:
         world.terrain_version += 1
-    return len(scelte)
+    return n
 
 
 def ricrescita_riva(world):
@@ -370,8 +424,7 @@ def ricrescita_riva(world):
     Restituisce quante celle sono ricresciute."""
     n = 0
     for x, y in celle_di_riva(world):
-        p = (PROBABILITA_RIVA * world.grass_season_factor
-             * GRASS_WEATHER_MULTIPLIER[world.meteo[regione_di(x, y, world.width)]])
+        p = PROBABILITA_RIVA * _peso_regione(world, regione_di(x, y, world.width))
         if world.rng.random() < p:
             world.tiles[y][x] = Terrain.TALL_GRASS
             n += 1
@@ -383,6 +436,8 @@ def ricrescita_riva(world):
 def consumo_fame(world, rabbit):
     """I punti di cibo che il coniglio consuma in questo passo."""
     regione = regione_di(rabbit.x, rabbit.y, world.width)
+    if rabbit.position in getattr(world, "tane", ()):
+        return 0   # nella tana non si consuma cibo
     consumo = WINTER_HUNGER_PER_TICK if world.meteo[regione] == "inverno" else HUNGER_PER_TICK
     if in_letargo(world, rabbit):
         consumo = round(consumo * FAME_IN_LETARGO)

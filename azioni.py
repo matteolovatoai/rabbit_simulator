@@ -1,4 +1,4 @@
-"""Gli effetti degli strumenti sul mondo (PROGETTO.md, sezioni 13.1-13.3).
+"""Gli effetti degli strumenti sul mondo (PROGETTO.md, sezione 13).
 
 Il gioco chiama `esegui(world, chiamata)` con una chiamata prodotta da un
 interprete (baseline o LLM). La chiamata passa dallo stesso validatore della
@@ -24,7 +24,7 @@ perché azioni.py importa già world.py.
 """
 from functools import lru_cache
 
-from strumenti import STRUMENTI_PARTITA, normalizza, valida
+from strumenti import STRUMENTI, STRUMENTI_PARTITA, normalizza, valida
 from world import (
     GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_TICK, DeathCause, Terrain, World,
@@ -79,7 +79,7 @@ def _cambia_terreno(world, celle, da, a):
     return n
 
 
-# ---------------------------------------------------------------- i tre strumenti
+# ---------------------------------------------------------------- gli strumenti
 def ripristina_erba(world, regione):
     """L'erba bassa della regione torna alta."""
     n = _cambia_terreno(world, celle_di(regione, world.width), Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
@@ -123,14 +123,83 @@ def catastrofe(world, tipo, regione):
     return {"messaggio": f"incendio ({regione}): {n} celle d'erba bruciate", "morti": []}
 
 
+LARGHEZZA_FIUME = 5
+RAGGIO_LAGO = 10
+SPOSTAMENTO_MASSIMO_FIUME = 8   # di quante celle il fiume può allontanarsi dal suo asse
+
+
+def _celle_fiume(world, regione):
+    """Una striscia larga 5 celle che attraversa la regione da un bordo all'altro.
+
+    Nord e sud: orizzontale, a metà della fascia. Ovest ed est: verticale, a
+    metà della fascia. Centro e tutto: verticale, nel mezzo della mappa. A ogni
+    passo l'asse si sposta a caso di una cella (seed della partita), restando
+    entro 8 celle dal punto di partenza. Si tengono solo le celle della regione.
+    """
+    lato = world.width
+    fascia = lato // 3
+    verticale, partenza = {
+        "nord": (False, fascia // 2), "sud": (False, lato - 1 - fascia // 2),
+        "ovest": (True, fascia // 2), "est": (True, lato - 1 - fascia // 2),
+    }.get(regione, (True, lato // 2))
+    ammesse = None if regione == "tutto" else set(celle_di(regione, lato))
+    meta = LARGHEZZA_FIUME // 2
+    asse, celle = partenza, []
+    for t in range(lato):
+        for d in range(-meta, meta + 1):
+            x, y = (asse + d, t) if verticale else (t, asse + d)
+            if 0 <= x < lato and 0 <= y < lato and (ammesse is None or (x, y) in ammesse):
+                celle.append((x, y))
+        asse += world.rng.choice((-1, 0, 0, 1))
+        asse = max(partenza - SPOSTAMENTO_MASSIMO_FIUME, min(partenza + SPOSTAMENTO_MASSIMO_FIUME, asse))
+    return celle
+
+
+@lru_cache(maxsize=16)
+def _centri_lago(lato, regione):
+    """Le celle della regione dove un lago di raggio 10 ci sta tutto dentro.
+
+    Basta controllare il bordo del cerchio: le regioni non hanno buchi più
+    piccoli del lago.
+    """
+    dentro = set(celle_di(regione, lato))
+    r = RAGGIO_LAGO
+    bordo = [(dx, dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1)
+             if (r - 1) ** 2 < dx * dx + dy * dy <= r * r]
+    return [(x, y) for x, y in celle_di(regione, lato)
+            if all((x + dx, y + dy) in dentro for dx, dy in bordo)]
+
+
+def _celle_lago(world, regione):
+    """Un cerchio di raggio 10 celle, in un punto a caso della regione, tutto dentro la regione."""
+    cx, cy = world.rng.choice(_centri_lago(world.width, regione))
+    r = RAGGIO_LAGO
+    return [(cx + dx, cy + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1)
+            if dx * dx + dy * dy <= r * r]
+
+
+def crea_acqua(world, forma, regione):
+    """Un fiume o un lago nella regione. I conigli sulle celle che diventano
+    acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
+    celle = _celle_fiume(world, regione) if forma == "fiume" else _celle_lago(world, regione)
+    annegati_prima = world.deaths[DeathCause.DROWNING]
+    nuove = 0
+    for x, y in celle:
+        nuove += world.tiles[y][x] is not Terrain.WATER
+        world.set_water(x, y)
+    annegati = world.deaths[DeathCause.DROWNING] - annegati_prima
+    return {"messaggio": f"{forma} ({regione}): {nuove} celle d'acqua, {annegati} conigli annegati"}
+
+
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
-          "catastrofe": catastrofe}
+          "catastrofe": catastrofe, "crea_acqua": crea_acqua}
 
 
-def esegui(world: World, chiamata):
-    """Valida e applica una chiamata. Se non è valida, il mondo non cambia."""
+def esegui(world: World, chiamata, strumenti=STRUMENTI):
+    """Valida e applica una chiamata con gli strumenti di chi la fa (chat o
+    aiutante). Se non è valida, il mondo non cambia."""
     chiamata = normalizza(chiamata)
-    motivo = valida(chiamata)
+    motivo = valida(chiamata, strumenti)
     nome = chiamata["tool"]
     if motivo is None and world.survival:
         if world.finished:

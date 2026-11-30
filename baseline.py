@@ -4,16 +4,20 @@ Cerca nel comando delle parole chiave e sceglie UNO strumento:
 
     1. catastrofe       "epidemia", "malattia"...  oppure  "incendio", "fuoco"...
     2. cambia_meteo     "pioggia", "siccità", "inverno"...
-    3. ripristina_erba  "erba", "cibo", "mangiare"...
+    3. crea_acqua       "lago", "stagno"...  oppure  "fiume", "torrente", "acqua"...
+    4. ripristina_erba  "erba", "cibo", "mangiare"...
 
 L'ordine conta: "brucia l'erba" contiene sia "bruc" sia "erba", e vince la
-catastrofe perché viene prima. La regione si cerca in un elenco di parole; se
-non c'è, la chiamata esce senza regione e il validatore la rifiuta. Se nessuna
-regola scatta, nessuna azione (= rifiuto).
+catastrofe perché viene prima; "fai piovere sul lago" resta pioggia. Per
+l'acqua la forma è lago se c'è "lago" o "stagno", altrimenti fiume. La regione
+si cerca in un elenco di parole; se non c'è, la chiamata esce senza regione e
+il validatore la rifiuta. Se nessuna regola scatta, nessuna azione (= rifiuto).
 
 Le liste di parole vengono dalla baseline del giorno 11, scritta prima di
-qualunque eval set. Non vanno ritoccate guardando gli errori sull'eval set,
-altrimenti il confronto con l'LLM non vale più.
+qualunque eval set. Le radici dell'acqua sono state aggiunte con lo strumento
+crea_acqua, prima di scrivere i casi d'acqua dell'eval set. Non vanno
+ritoccate guardando gli errori sull'eval set, altrimenti il confronto con
+l'LLM non vale più.
 
     python baseline.py "fai piovere a nord"
 """
@@ -27,6 +31,8 @@ PIOGGIA = ("piogg", "piov")
 SICCITA = ("siccit",)
 INVERNO = ("invern", "nev", "gel")
 NORMALE = ("normal",)
+LAGO = ("lag", "stagn")
+FIUME = ("fium", "torrent", "rusc", "acqua")
 ERBA = ("erba", "cibo", "carot", "mangi", "fieno", "ripristin")
 
 # parola -> regione. Le parole corte vanno confrontate intere:
@@ -72,6 +78,11 @@ def interpreta(comando):
                            (INVERNO, "inverno"), (NORMALE, "normale")):
         if contiene(ps, radici):
             return [{"tool": "cambia_meteo", "args": {"evento": evento, "regione": regione}}]
+
+    if contiene(ps, LAGO):
+        return [{"tool": "crea_acqua", "args": {"forma": "lago", "regione": regione}}]
+    if contiene(ps, FIUME):
+        return [{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": regione}}]
 
     if contiene(ps, ERBA):
         return [{"tool": "ripristina_erba", "args": {"regione": regione}}]

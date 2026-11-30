@@ -35,6 +35,7 @@ class DeathCause(Enum):
     HUNGER = "fame"
     OLD_AGE = "vecchiaia"
     DROWNING = "annegamento"
+    EPIDEMIC = "epidemia"
 
 
 @dataclass

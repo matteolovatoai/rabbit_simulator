@@ -30,7 +30,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe game.py
 ~~~
 
-La simulazione parte automaticamente e avanza di un tick ogni 3 secondi. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
+La simulazione parte automaticamente e avanza di un tick ogni 3 secondi. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
 
 ## Sfida invernale
 

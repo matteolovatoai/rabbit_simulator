@@ -2,6 +2,7 @@ import argparse
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from secrets import randbits
 
@@ -20,6 +21,10 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
 MAP_PIXELS = MAP_SIZE * CELL
+MAP_VIEW = pygame.Rect(MAP_ORIGIN[0], MAP_ORIGIN[1], MAP_PIXELS, MAP_PIXELS)
+ZOOM_MIN = 1.0
+ZOOM_MAX = 4.0
+ZOOM_STEP = 0.25
 SIDEBAR = pygame.Rect(MAP_PIXELS + 2 * MARGIN, MARGIN, 320, MAP_PIXELS)
 LAYOUT_SIZE = (SIDEBAR.right + MARGIN, SIDEBAR.bottom + MARGIN)
 SIDEBAR_INSET = 16
@@ -101,12 +106,60 @@ def a_capo(testo: str, font: pygame.font.Font, larghezza: int) -> list[str]:
     return righe + ([riga] if riga else [])
 
 
-def rabbit_rect(rabbit: Rabbit) -> pygame.Rect:
-    x = MAP_ORIGIN[0] + rabbit.x * CELL + CELL // 2
-    y = MAP_ORIGIN[1] + rabbit.y * CELL + CELL // 2
-    rect = pygame.Rect(0, 0, *RABBIT_SIZE)
-    rect.midbottom = (x, y + 4)
-    rect.top = max(rect.top, MAP_ORIGIN[1])
+@dataclass
+class Camera:
+    """Vista sulla mappa: zoom a passi e offset in pixel a scala base (CELL)."""
+
+    zoom: float = ZOOM_MIN
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+
+    def clamp(self):
+        limit = MAP_PIXELS - MAP_PIXELS / self.zoom
+        self.offset_x = min(max(0.0, self.offset_x), limit)
+        self.offset_y = min(max(0.0, self.offset_y), limit)
+
+    def screen_to_map(self, pos: tuple[int, int]) -> tuple[float, float]:
+        return (
+            self.offset_x + (pos[0] - MAP_ORIGIN[0]) / self.zoom,
+            self.offset_y + (pos[1] - MAP_ORIGIN[1]) / self.zoom,
+        )
+
+    def map_to_screen(self, x: float, y: float) -> tuple[float, float]:
+        return (
+            MAP_ORIGIN[0] + (x - self.offset_x) * self.zoom,
+            MAP_ORIGIN[1] + (y - self.offset_y) * self.zoom,
+        )
+
+    def pan(self, dx: int, dy: int):
+        self.offset_x -= dx / self.zoom
+        self.offset_y -= dy / self.zoom
+        self.clamp()
+
+    def zoom_at(self, pos: tuple[int, int], steps: int):
+        """Cambia lo zoom mantenendo fermo il punto della mappa sotto il cursore."""
+        if steps == 0:
+            return
+        local_x = pos[0] - MAP_ORIGIN[0]
+        local_y = pos[1] - MAP_ORIGIN[1]
+        anchor_x = self.offset_x + local_x / self.zoom
+        anchor_y = self.offset_y + local_y / self.zoom
+        target = self.zoom + steps * ZOOM_STEP
+        self.zoom = round(min(ZOOM_MAX, max(ZOOM_MIN, target)), 2)
+        self.offset_x = anchor_x - local_x / self.zoom
+        self.offset_y = anchor_y - local_y / self.zoom
+        self.clamp()
+
+
+def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
+    center_x, center_y = camera.map_to_screen(
+        rabbit.x * CELL + CELL / 2, rabbit.y * CELL + CELL / 2
+    )
+    size = (max(1, round(RABBIT_SIZE[0] * camera.zoom)),
+            max(1, round(RABBIT_SIZE[1] * camera.zoom)))
+    rect = pygame.Rect(0, 0, *size)
+    rect.midbottom = (round(center_x), round(center_y + 4 * camera.zoom))
+    rect.top = max(rect.top, MAP_VIEW.top)
     return rect
 
 
@@ -166,6 +219,9 @@ class Game:
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
         self.world = World(seed, survival=True)
+        self.camera = Camera()
+        self.panning = False
+        self.pan_last = (0, 0)
         self.dragging_speed = False
         self.paused = False
         self.elapsed_ms = 0
@@ -191,6 +247,8 @@ class Game:
             self.elapsed_ms = 0
         elif key == pygame.K_F3 and self.paused:
             self.advance_tick()
+        elif key in (pygame.K_0, pygame.K_KP0) and not self.command_focused:
+            self.camera = Camera()
 
     def speed_fraction(self) -> float:
         return (self.slow_tick_ms - self.tick_ms) / (self.slow_tick_ms - self.fast_tick_ms)
@@ -217,14 +275,16 @@ class Game:
             self.elapsed_ms = 0
 
     def select(self, pos: tuple[int, int]):
-        px, py = pos[0] - MAP_ORIGIN[0], pos[1] - MAP_ORIGIN[1]
-        x, y = px // CELL, py // CELL
+        if not MAP_VIEW.collidepoint(pos):
+            return
+        map_x, map_y = self.camera.screen_to_map(pos)
+        x, y = int(map_x // CELL), int(map_y // CELL)
         exact = next((r for r in self.world.rabbits if r.position == (x, y)), None)
         if exact is not None:
             self.selected_id = exact.id
             return
         for rabbit in reversed(self.world.rabbits):
-            if rabbit_rect(rabbit).collidepoint(pos):
+            if rabbit_rect(rabbit, self.camera).collidepoint(pos):
                 self.selected_id = rabbit.id
                 return
         if self.world.in_bounds(x, y):
@@ -261,14 +321,32 @@ class Game:
                     self.control(key)
                     return True
             self.select(event.pos)
-        elif event.type == pygame.MOUSEMOTION and self.dragging_speed:
-            self.set_speed_from_x(event.pos[0])
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (2, 3):
+            if MAP_VIEW.collidepoint(event.pos):
+                self.panning = True
+                self.pan_last = event.pos
+                return True
+        elif event.type == pygame.MOUSEMOTION and (self.dragging_speed or self.panning):
+            if self.panning:
+                dx = event.pos[0] - self.pan_last[0]
+                dy = event.pos[1] - self.pan_last[1]
+                self.camera.pan(dx, dy)
+                self.pan_last = event.pos
+            if self.dragging_speed:
+                self.set_speed_from_x(event.pos[0])
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
             if self.dragging_speed:
                 self.set_speed_from_x(event.pos[0])
             self.dragging_speed = False
+        elif event.type == pygame.MOUSEBUTTONUP and event.button in (2, 3):
+            self.panning = False
+        elif event.type == pygame.MOUSEWHEEL:
+            pos = getattr(event, "pos", None)
+            if pos is not None and MAP_VIEW.collidepoint(pos):
+                self.camera.zoom_at(pos, event.y)
         elif event.type == pygame.WINDOWFOCUSLOST:
             self.dragging_speed = False
+            self.panning = False
             self.set_command_focus(False)
         return True
 
@@ -316,6 +394,12 @@ class GameWindow:
             if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE):
                 self.toggle_fullscreen()
                 return None
+        if event.type == pygame.MOUSEWHEEL:
+            viewport = self.viewport(pygame.display.get_window_size())
+            x, y = pygame.mouse.get_pos()
+            pos = ((x - viewport.left) * LAYOUT_SIZE[0] // viewport.width,
+                   (y - viewport.top) * LAYOUT_SIZE[1] // viewport.height)
+            return pygame.event.Event(event.type, {**event.dict, "pos": pos})
         if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
             viewport = self.viewport(pygame.display.get_window_size())
             x, y = event.pos
@@ -352,6 +436,9 @@ class View:
         self.map_world: World | None = None
         self.map_state: tuple[int, bool] | None = None
         self.map_surface: pygame.Surface | None = None
+        self.zoom_key: tuple | None = None
+        self.zoom_surface: pygame.Surface | None = None
+        self.rabbit_sprites: dict[tuple[bool, tuple[int, int]], pygame.Surface] = {}
         self.warning_region = None
         self.warning_surface = None
         self.terrain_sprites = {
@@ -381,7 +468,7 @@ class View:
         font = font or self.body
         self.screen.blit(font.render(text, True, color), position)
 
-    def draw_terrain(self, world: World):
+    def draw_terrain(self, world: World, camera: Camera):
         state = (world.terrain_version, world.daylight)
         if self.map_world is not world or self.map_state != state:
             size = (world.width * CELL, world.height * CELL)
@@ -399,27 +486,71 @@ class View:
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
-        self.screen.blit(self.map_surface, MAP_ORIGIN)
+            self.zoom_key = None
         if world.epidemic_region is not None:
             if world.epidemic_region != self.warning_region:
                 self.warning_region = world.epidemic_region
                 self.warning_surface = pygame.Surface(self.map_surface.get_size(), pygame.SRCALPHA)
                 for x, y in celle_di(self.warning_region, world.width):
                     self.warning_surface.fill((249, 148, 77, 65), (x * CELL, y * CELL, CELL, CELL))
-            self.screen.blit(self.warning_surface, MAP_ORIGIN)
+        elif self.warning_region is not None:
+            self.warning_region = self.warning_surface = None
+        if camera.zoom == ZOOM_MIN:
+            self.screen.blit(self.map_surface, MAP_ORIGIN)
+            if world.epidemic_region is not None:
+                self.screen.blit(self.warning_surface, MAP_ORIGIN)
+            return
+        src_size = max(1, round(MAP_PIXELS / camera.zoom))
+        src_x = min(max(0, round(camera.offset_x)), MAP_PIXELS - src_size)
+        src_y = min(max(0, round(camera.offset_y)), MAP_PIXELS - src_size)
+        key = (state, camera.zoom, src_x, src_y, src_size,
+               id(self.warning_surface) if world.epidemic_region is not None else None)
+        if self.zoom_key != key:
+            source = pygame.Rect(src_x, src_y, src_size, src_size)
+            self.zoom_surface = pygame.transform.scale(
+                self.map_surface.subsurface(source), MAP_VIEW.size
+            )
+            if world.epidemic_region is not None:
+                warning = pygame.transform.scale(
+                    self.warning_surface.subsurface(source), MAP_VIEW.size
+                )
+                self.zoom_surface.blit(warning, (0, 0))
+            self.zoom_key = key
+        self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
 
-    def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool):
-        rect = rabbit_rect(rabbit)
+    def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
+        size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
+        key = (old, size)
+        sprite = self.rabbit_sprites.get(key)
+        if sprite is None:
+            base = self.old_rabbit_sprite if old else self.rabbit_sprite
+            sprite = pygame.transform.scale(base, size)
+            self.rabbit_sprites[key] = sprite
+        return sprite
+
+    def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool, camera: Camera):
+        zoom = camera.zoom
+        rect = rabbit_rect(rabbit, camera)
         if selected:
-            pygame.draw.rect(self.screen, ACCENT, rect.inflate(6, 4), width=1, border_radius=4)
+            pygame.draw.rect(self.screen, ACCENT,
+                             rect.inflate(round(6 * zoom), round(4 * zoom)),
+                             width=max(1, round(zoom)), border_radius=max(2, round(4 * zoom)))
         is_old = rabbit.life_day(world.tick) >= OLD_AGE_DAY
-        self.screen.blit(self.old_rabbit_sprite if is_old else self.rabbit_sprite, rect)
+        self.screen.blit(self.rabbit_sprite_for(is_old, zoom), rect)
         if is_old:
-            skull = pygame.Rect(rect.centerx - 4, rect.top - 8, 9, 7)
+            width, height = max(3, round(9 * zoom)), max(2, round(7 * zoom))
+            skull = pygame.Rect(0, 0, width, height)
+            skull.midbottom = (rect.centerx, rect.top - max(1, round(zoom)))
             pygame.draw.ellipse(self.screen, RED, skull)
-            pygame.draw.rect(self.screen, RED, (skull.x + 2, skull.y + 5, 5, 3))
-            pygame.draw.circle(self.screen, BACKGROUND, (skull.x + 2, skull.y + 3), 1)
-            pygame.draw.circle(self.screen, BACKGROUND, (skull.x + 6, skull.y + 3), 1)
+            pygame.draw.rect(self.screen, RED, (
+                skull.x + round(2 * zoom), skull.y + round(5 * zoom),
+                max(1, round(5 * zoom)), max(1, round(3 * zoom)),
+            ))
+            eye = max(1, round(zoom))
+            pygame.draw.circle(self.screen, BACKGROUND,
+                               (skull.x + round(2 * zoom), skull.y + round(3 * zoom)), eye)
+            pygame.draw.circle(self.screen, BACKGROUND,
+                               (skull.x + round(6 * zoom), skull.y + round(3 * zoom)), eye)
 
     def draw_sidebar(self, game: Game):
         world = game.world
@@ -569,16 +700,27 @@ class View:
         self.text(label, (FULLSCREEN_BUTTON.x + 9, FULLSCREEN_BUTTON.y + 5), TEXT, self.small)
         self.draw_speed(game)
 
+    def draw_zoom_hint(self, camera: Camera):
+        value = f"{camera.zoom:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        label = f"Zoom {value}×  ·  rotella per zoom  ·  0 reset"
+        text = self.small.render(label, True, SUBTLE)
+        rect = text.get_rect(bottomleft=(MAP_VIEW.left + 8, MAP_VIEW.bottom - 8))
+        backdrop = rect.inflate(12, 6)
+        pygame.draw.rect(self.screen, BACKGROUND, backdrop, border_radius=4)
+        pygame.draw.rect(self.screen, "#40515c", backdrop, width=1, border_radius=4)
+        self.screen.blit(text, rect)
+
     def draw(self, game: Game, fullscreen: bool):
         self.screen.fill(BACKGROUND)
-        self.draw_terrain(game.world)
-        map_clip = self.map_surface.get_rect(topleft=MAP_ORIGIN)
-        map_clip.y -= 8
-        map_clip.height += 8
+        self.draw_terrain(game.world, game.camera)
+        map_clip = MAP_VIEW.copy()
+        map_clip.y -= round(8 * game.camera.zoom)
+        map_clip.height += round(8 * game.camera.zoom)
         self.screen.set_clip(map_clip)
         for rabbit in game.world.rabbits:
-            self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id)
+            self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)
         self.screen.set_clip(None)
+        self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)

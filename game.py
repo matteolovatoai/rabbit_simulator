@@ -411,11 +411,23 @@ class View:
                 pygame.draw.rect(self.screen, TEXT, rect, width=1, border_radius=3)
             self.text(str(index), (rect.x + 10, rect.y - 1), TEXT, self.small)
         meteo = world.meteo
-        diversi = [f"{meteo[r]} a {r}" for r in REGIONS if meteo[r] != "normale"]
-        if len(set(meteo.values())) == 1:
-            diversi = [] if meteo["nord"] == "normale" else [f"{meteo['nord']} ovunque"]
-        meteo_testo = "Meteo: " + (", ".join(diversi) if diversi else "normale")
-        self.text(a_capo(meteo_testo, self.small, CONTROLS_WIDTH)[0], (x, 326), SUBTLE, self.small)
+
+        def giorni(regione):   # giorni che restano, contati per eccesso
+            passi = world.meteo_fine.get(regione, world.tick) - world.tick
+            return f" {-(-passi // TICKS_PER_DAY)}g" if passi > 0 else ""
+
+        cambiate = [r for r in REGIONS if meteo[r] != "normale"]
+        if not cambiate:
+            meteo_testo = "Meteo: normale"
+        elif len(cambiate) == len(REGIONS) and len(set(meteo.values())) == 1 \
+                and len(set(world.meteo_fine.values())) <= 1:
+            meteo_testo = f"Meteo: {meteo['nord']} ovunque{giorni('nord')}"
+        else:
+            # la riga è una sola: se l'elenco non ci sta, un riassunto
+            meteo_testo = "Meteo: " + ", ".join(f"{r} {meteo[r]}{giorni(r)}" for r in cambiate)
+            if self.small.size(meteo_testo)[0] > CONTROLS_WIDTH:
+                meteo_testo = f"Meteo cambiato in {len(cambiate)} regioni"
+        self.text(meteo_testo, (x, 326), SUBTLE, self.small)
 
         for i, (label, count) in enumerate((
             ("Conigli vivi", len(world.rabbits)),

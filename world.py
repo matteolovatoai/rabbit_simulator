@@ -1,5 +1,5 @@
 import logging
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from random import Random
@@ -18,6 +18,7 @@ INITIAL_DISTANCE = 10
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
+WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
 HUNGER_PER_TICK = 5
 WINTER_HUNGER_PER_TICK = 15
 FOOD_PER_MEAL = 30
@@ -90,6 +91,8 @@ class World:
     deaths: Counter[DeathCause] = field(init=False, default_factory=Counter)
     terrain_version: int = field(init=False, default=0)
     meteo: dict[str, str] = field(init=False, default_factory=lambda: dict.fromkeys(REGIONS, "normale"))
+    # regione -> ultimo passo in cui vale il meteo; dopo torna "normale"
+    meteo_fine: dict[str, int] = field(init=False, default_factory=dict)
     next_id: int = field(init=False, default=1, repr=False)
 
     def __post_init__(self):
@@ -176,6 +179,31 @@ class World:
             return True
         return False
 
+    def direction_toward_grass(self, rabbit: Rabbit,
+                               occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
+        """Direzione e distanza verso la cella d'erba alta più vicina.
+
+        Cerca in ampiezza sulle quattro direzioni, evitando acqua, bordi e celle
+        occupate. Restituisce (direzione, distanza) oppure None se non esiste
+        erba raggiungibile. La cella del coniglio non è mai un bersaglio.
+        """
+        start = rabbit.position
+        queue = deque([start])
+        first_step: dict[tuple[int, int], int] = {}
+        distance = {start: 0}
+        while queue:
+            x, y = queue.popleft()
+            for index, (dx, dy) in enumerate(DIRECTIONS):
+                nx, ny = x + dx, y + dy
+                if (nx, ny) in distance or not self.is_free(nx, ny, occupied):
+                    continue
+                distance[(nx, ny)] = distance[(x, y)] + 1
+                first_step[(nx, ny)] = first_step.get((x, y), index)
+                if self.tiles[ny][nx] is Terrain.TALL_GRASS:
+                    return first_step[(nx, ny)], distance[(nx, ny)]
+                queue.append((nx, ny))
+        return None
+
     def daytime_actions(self, active: list[Rabbit], occupied: set[tuple[int, int]]):
         self.rng.shuffle(active)
         blocked = []
@@ -195,9 +223,14 @@ class World:
                 continue
             if self.tick < rabbit.movement_blocked_until:
                 continue
-            direction = self.rng.randrange(len(DIRECTIONS))
             age = rabbit.age(self.tick)
             distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
+            target = self.direction_toward_grass(rabbit, occupied)
+            if target is None:
+                direction = self.rng.randrange(len(DIRECTIONS))
+            else:
+                direction, target_distance = target
+                distance = min(distance, target_distance)
             if not self.try_move(rabbit, occupied, direction, distance):
                 blocked.append((rabbit, direction, distance))
 
@@ -220,6 +253,14 @@ class World:
         self.births += len(newborns)
         return newborns
 
+    def expire_weather(self):
+        """Le regioni il cui meteo è durato WEATHER_DAYS giorni tornano normali."""
+        for region, last_tick in list(self.meteo_fine.items()):
+            if self.tick > last_tick:
+                self.meteo[region] = "normale"
+                del self.meteo_fine[region]
+                logger.info("tick %d · meteo di nuovo normale a %s", self.tick, region)
+
     def step(self):
         from azioni import consumo_fame
 
@@ -227,6 +268,7 @@ class World:
             return
 
         self.tick += 1
+        self.expire_weather()
         dawn = self.tick % TICKS_PER_DAY == 0
         check_illness = self.tick == 1 or dawn
         illness_survivors = []

@@ -15,10 +15,19 @@ OLD_AGE_DAY = 16
 MAP_SIZE = 128
 INITIAL_RABBITS = 5
 INITIAL_DISTANCE = 10
+STARTING_PASTURE_WIDTH = 42
+STARTING_PASTURE_HEIGHT = 18
+STARTING_PASTURE_TOP = 18
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
 WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
+SEASON_DAYS = 15
+SEASONS = ("Autunno", "Inverno", "Primavera", "Estate")
+SEASON_GROWTH = (1.0, 0.2, 2.0, 0.6)
+WINTER_START_DAY = 2
+SPRING_START_DAY = WINTER_START_DAY + SEASON_DAYS
+EPIDEMIC_INTERVAL = 20
 HUNGER_PER_TICK = 5
 WINTER_HUNGER_PER_TICK = 15
 FOOD_PER_MEAL = 30
@@ -42,6 +51,7 @@ class Terrain(Enum):
     SHORT_GRASS = "erba bassa"
     TALL_GRASS = "erba alta"
     WATER = "acqua"
+    BARREN = "terra sterile"
 
 
 class DeathCause(Enum):
@@ -81,6 +91,7 @@ class Rabbit:
 @dataclass
 class World:
     seed: int = 42
+    survival: bool = False
     width: int = field(init=False, default=MAP_SIZE)
     height: int = field(init=False, default=MAP_SIZE)
     rng: Random = field(init=False, repr=False)
@@ -93,13 +104,22 @@ class World:
     meteo: dict[str, str] = field(init=False, default_factory=lambda: dict.fromkeys(REGIONS, "normale"))
     # regione -> ultimo passo in cui vale il meteo; dopo torna "normale"
     meteo_fine: dict[str, int] = field(init=False, default_factory=dict)
+    wet_tiles: frozenset[tuple[int, int]] = field(init=False, default_factory=frozenset)
+    last_restore_day: int | None = field(init=False, default=None)
+    epidemic_region: str | None = field(init=False, default=None)
+    last_epidemic: tuple[int, str, int] | None = field(init=False, default=None)
+    winter_births: int = field(init=False, default=0)
+    challenge_won: bool | None = field(init=False, default=None)
     next_id: int = field(init=False, default=1, repr=False)
 
     def __post_init__(self):
         self.rng = Random(self.seed)
-        self.tiles = [[Terrain.TALL_GRASS] * self.width for _ in range(self.height)]
+        if self.survival:
+            candidates = self.make_survival_map()
+        else:
+            self.tiles = [[Terrain.TALL_GRASS] * self.width for _ in range(self.height)]
+            candidates = [(x, y) for y in range(self.height) for x in range(self.width)]
         self.rabbits = []
-        candidates = [(x, y) for y in range(self.height) for x in range(self.width)]
         for _ in range(INITIAL_RABBITS):
             x, y = self.rng.choice(candidates)
             self.rabbits.append(self.new_rabbit(x, y))
@@ -107,6 +127,66 @@ class World:
                 (cx, cy) for cx, cy in candidates
                 if abs(x - cx) + abs(y - cy) >= INITIAL_DISTANCE
             ]
+
+    def make_survival_map(self) -> list[tuple[int, int]]:
+        self.tiles = [[Terrain.TALL_GRASS] * self.width for _ in range(self.height)]
+
+        barren_patches = (
+            (14, 18, 8, 5), (113, 24, 7, 9), (64, 42, 18, 2),
+            (20, 91, 12, 6), (99, 99, 11, 6), (42, 112, 7, 4),
+        )
+        for cx, cy, rx, ry in barren_patches:
+            for y in range(cy - ry, cy + ry + 1):
+                for x in range(cx - rx, cx + rx + 1):
+                    if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1:
+                        self.tiles[y][x] = Terrain.BARREN
+
+        cx, cy = self.width // 2, self.height // 2
+        wet_shore = set()
+        for y in range(cy - 12, cy + 13):
+            for x in range(cx - 17, cx + 18):
+                dx, dy = x - cx, y - cy
+                if (dx / 12) ** 2 + (dy / 8) ** 2 <= 1:
+                    self.tiles[y][x] = Terrain.WATER
+                elif (dx / 17) ** 2 + (dy / 12) ** 2 <= 1:
+                    wet_shore.add((x, y))
+        self.wet_tiles = frozenset(wet_shore)
+
+        pasture_left = (self.width - STARTING_PASTURE_WIDTH) // 2
+        pasture = [
+            (x, y)
+            for y in range(STARTING_PASTURE_TOP, STARTING_PASTURE_TOP + STARTING_PASTURE_HEIGHT)
+            for x in range(pasture_left, pasture_left + STARTING_PASTURE_WIDTH)
+        ]
+        for x, y in pasture:
+            self.tiles[y][x] = Terrain.SHORT_GRASS
+        return pasture
+
+    @property
+    def day(self) -> int:
+        return self.tick // TICKS_PER_DAY
+
+    @property
+    def season_day(self) -> int:
+        return self.day + SEASON_DAYS - WINTER_START_DAY
+
+    @property
+    def season(self) -> str:
+        return SEASONS[self.season_day // SEASON_DAYS % len(SEASONS)]
+
+    @property
+    def days_until_season(self) -> int:
+        return SEASON_DAYS - self.season_day % SEASON_DAYS
+
+    @property
+    def next_season(self) -> str:
+        return SEASONS[(self.season_day + self.days_until_season) // SEASON_DAYS % len(SEASONS)]
+
+    @property
+    def grass_season_factor(self) -> float:
+        if self.survival:
+            return SEASON_GROWTH[self.season_day // SEASON_DAYS % len(SEASONS)]
+        return 1.0
 
     @property
     def daylight(self) -> bool:
@@ -153,6 +233,19 @@ class World:
         # Import locale perché le azioni usano i tipi del motore.
         from azioni import ricrescita_del_giorno
         ricrescita_del_giorno(self)
+
+    def update_survival_events(self):
+        from azioni import catastrofe, regione_di
+
+        epidemic_day = self.season_day % EPIDEMIC_INTERVAL
+        if epidemic_day == EPIDEMIC_INTERVAL - 1 and self.rabbits:
+            regions = Counter(regione_di(*rabbit.position, self.width) for rabbit in self.rabbits)
+            self.epidemic_region = max(regions, key=regions.get)
+        elif epidemic_day == 0 and self.epidemic_region is not None:
+            region = self.epidemic_region
+            deaths = catastrofe(self, "epidemia", region)["morti"]
+            self.last_epidemic = (self.day, region, len(deaths))
+            self.epidemic_region = None
 
     def is_free(self, x: int, y: int, occupied: set[tuple[int, int]]) -> bool:
         return (
@@ -251,6 +344,8 @@ class World:
                 logger.info("tick %d · coniglio %d · nascita del coniglio %d in %s",
                             self.tick, rabbit.id, child.id, child.position)
         self.births += len(newborns)
+        if self.survival and WINTER_START_DAY <= self.day < SPRING_START_DAY:
+            self.winter_births += len(newborns)
         return newborns
 
     def expire_weather(self):
@@ -270,6 +365,8 @@ class World:
         self.tick += 1
         self.expire_weather()
         dawn = self.tick % TICKS_PER_DAY == 0
+        if self.survival and dawn:
+            self.update_survival_events()
         check_illness = self.tick == 1 or dawn
         illness_survivors = []
         for rabbit in self.rabbits:
@@ -310,3 +407,8 @@ class World:
                 continue
             survivors.append(rabbit)
         self.rabbits = survivors + newborns
+        if self.survival and self.challenge_won is None:
+            if self.finished:
+                self.challenge_won = False
+            elif self.day == SPRING_START_DAY:
+                self.challenge_won = self.winter_births > 0

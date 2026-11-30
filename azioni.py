@@ -7,7 +7,8 @@ valutazione (strumenti.py) e solo dopo cambia il `World` di world.py.
 Corrispondenze con world.py:
 
 - erba = Terrain.TALL_GRASS (si può mangiare)
-- terra = Terrain.SHORT_GRASS (erba già mangiata, che può ricrescere)
+- erba bassa = Terrain.SHORT_GRASS (può ricrescere)
+- terra sterile = Terrain.BARREN (attraversabile, senza ricrescita)
 - acqua = Terrain.WATER
 - world.tiles[y][x]: y = riga (0 = bordo nord), x = colonna (0 = bordo ovest)
 
@@ -23,7 +24,7 @@ perché azioni.py importa già world.py.
 """
 from functools import lru_cache
 
-from strumenti import normalizza, valida
+from strumenti import STRUMENTI_PARTITA, normalizza, valida
 from world import (
     GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_TICK, DeathCause, Terrain, World,
@@ -31,6 +32,7 @@ from world import (
 from world import REGIONS as REGIONI
 
 PROBABILITA_EPIDEMIA = 0.5
+PESO_PRATO_UMIDO = 3
 
 
 # ---------------------------------------------------------------- regioni
@@ -79,9 +81,9 @@ def _cambia_terreno(world, celle, da, a):
 
 # ---------------------------------------------------------------- i tre strumenti
 def ripristina_erba(world, regione):
-    """Tutte le celle di terra della regione tornano erba. L'acqua non cambia."""
+    """L'erba bassa della regione torna alta."""
     n = _cambia_terreno(world, celle_di(regione, world.width), Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
-    return {"messaggio": f"{n} celle tornano erba ({regione})"}
+    return {"messaggio": f"{n} celle tornano erba ({regione})", "celle": n}
 
 
 def cambia_meteo(world, evento, regione):
@@ -129,38 +131,54 @@ def esegui(world: World, chiamata):
     """Valida e applica una chiamata. Se non è valida, il mondo non cambia."""
     chiamata = normalizza(chiamata)
     motivo = valida(chiamata)
+    nome = chiamata["tool"]
+    if motivo is None and world.survival:
+        if world.finished:
+            motivo = "La colonia è estinta. Premi F5 per ricominciare."
+        elif nome == "catastrofe":
+            motivo = "Le catastrofi sono eventi del mondo."
+        elif nome == "cambia_meteo" and chiamata["args"]["evento"] not in STRUMENTI_PARTITA[nome]["evento"]:
+            motivo = "Puoi chiedere pioggia o il ritorno al meteo normale."
+        elif nome == "ripristina_erba":
+            if chiamata["args"]["regione"] not in STRUMENTI_PARTITA[nome]["regione"]:
+                motivo = "Indica una regione: nord, sud, est, ovest o centro."
+            elif world.last_restore_day == world.day:
+                motivo = "Hai già ripristinato l'erba. Il prossimo intervento è disponibile all'alba."
     if motivo:
         return {"eseguita": False, "chiamata": chiamata, "messaggio": motivo}
-    esito = AZIONI[chiamata["tool"]](world, **chiamata["args"])
+    esito = AZIONI[nome](world, **chiamata["args"])
+    if world.survival and nome == "ripristina_erba" and esito["celle"]:
+        world.last_restore_day = world.day
     return {"eseguita": True, "chiamata": chiamata, **esito}
 
 
 # ---------------------------------------------------------------- per il game loop
-def totale_di_ricrescita(meteo, lato):
+def totale_di_ricrescita(meteo, lato, fattore_stagione=1.0):
     """La base giornaliera moltiplicata per la media dei pesi del meteo."""
     celle = celle_per_regione(lato)
     media = sum(len(celle[r]) * GRASS_WEATHER_MULTIPLIER[meteo[r]] for r in REGIONI) / (lato * lato)
-    return round(GRASS_REGROWTH * media)
+    return round(GRASS_REGROWTH * media * fattore_stagione)
 
 
 def ricrescita_del_giorno(world):
     """All'alba alcune celle di terra tornano erba. Restituisce quante.
 
-    Con meteo normale si scelgono fino a 5 celle di terra a caso su tutta la mappa.
-
-    Con un meteo diverso cambiano il totale (totale_di_ricrescita) e la
-    probabilità di ogni cella, che pesa quanto il moltiplicatore della sua
-    regione: più erba dove piove, nessuna dove è inverno.
+    Stagione e meteo determinano il totale. Pioggia e prato umido aumentano
+    il peso delle celle idonee nell'estrazione.
     """
     meteo = world.meteo
     terra = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
              if tile is Terrain.SHORT_GRASS]
-    if all(evento == "normale" for evento in meteo.values()):
-        scelte = world.rng.sample(terra, min(GRASS_REGROWTH, len(terra)))
+    fattore = world.grass_season_factor
+    if all(evento == "normale" for evento in meteo.values()) and not world.wet_tiles:
+        scelte = world.rng.sample(terra, min(round(GRASS_REGROWTH * fattore), len(terra)))
     else:
-        n = totale_di_ricrescita(meteo, world.width)
-        pesate = [(cella, GRASS_WEATHER_MULTIPLIER[meteo[regione_di(*cella, world.width)]])
-                  for cella in terra]
+        n = totale_di_ricrescita(meteo, world.width, fattore)
+        pesate = [
+            (cella, GRASS_WEATHER_MULTIPLIER[meteo[regione_di(*cella, world.width)]]
+             * (PESO_PRATO_UMIDO if cella in world.wet_tiles else 1))
+            for cella in terra
+        ]
         pesate = [(cella, peso) for cella, peso in pesate if peso > 0]
         # estrazione pesata senza ripetizioni: chiave casuale u^(1/peso), si tengono le più alte
         chiavi = [(world.rng.random() ** (1 / peso), cella) for cella, peso in pesate]

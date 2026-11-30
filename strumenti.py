@@ -15,6 +15,11 @@ STRUMENTI = {
     "catastrofe": {"tipo": ["epidemia", "incendio"], "regione": REGIONI},
 }
 
+STRUMENTI_PARTITA = {
+    "ripristina_erba": {"regione": [r for r in REGIONI if r != "tutto"]},
+    "cambia_meteo": {"evento": ["pioggia", "normale"], "regione": REGIONI},
+}
+
 
 def normalizza(chiamata):
     """Toglie gli argomenti vuoti. Non c'è nessun valore predefinito: una

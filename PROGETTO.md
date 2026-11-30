@@ -192,6 +192,8 @@ Una cella liberata da una morte per fame torna disponibile per il movimento e le
 
 **Interfaccia.** Mostra terreno, conigli, teschi, giorno/notte e popolazione. La barra del coniglio selezionato mostra i punti di cibo. Il pannello mostra anche l'età e segnala la fine della partita.
 
+**Vista della mappa.** La mappa centrale si può ingrandire da 1× a 4× con la rotella del mouse; lo zoom resta ancorato al cursore. Il trascinamento con il tasto destro o centrale sposta la vista entro i bordi della mappa e il tasto `0` la ripristina. Pannello, comandi e layout restano fissi.
+
 **Registrazione degli eventi.** Per verificare il motore è utile registrare pasti, spostamenti, nascite e morti con passo e identificativo del coniglio. Queste informazioni consentono di spiegare l'evoluzione della popolazione senza coinvolgere l'LLM.
 
 ## 12. Costruzione e verifica del motore

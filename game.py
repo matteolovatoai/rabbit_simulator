@@ -2,14 +2,16 @@ import argparse
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
+from random import Random
 from secrets import randbits
 
 import pygame
 
-from azioni import esegui
+from azioni import celle_di, esegui
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, TICKS_PER_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, OLD_AGE_DAY, REGIONS, SEASONS, SPRING_START_DAY, TICKS_PER_DAY,
     DeathCause, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -20,6 +22,11 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
 MAP_PIXELS = MAP_SIZE * CELL
+MAP_VIEW = pygame.Rect(MAP_ORIGIN[0], MAP_ORIGIN[1], MAP_PIXELS, MAP_PIXELS)
+SEASON_PREVIEW_BUTTON = pygame.Rect(MAP_VIEW.right - 188, MAP_VIEW.bottom - 40, 176, 28)
+ZOOM_MIN = 1.0
+ZOOM_MAX = 4.0
+ZOOM_STEP = 0.25
 SIDEBAR = pygame.Rect(MAP_PIXELS + 2 * MARGIN, MARGIN, 320, MAP_PIXELS)
 LAYOUT_SIZE = (SIDEBAR.right + MARGIN, SIDEBAR.bottom + MARGIN)
 SIDEBAR_INSET = 16
@@ -51,9 +58,19 @@ TEXT = "#f0f4f2"
 SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
+WARNING = "#f9b36c"
+SEASON_BANNER_MS = 4200
+SEASON_STYLES = {
+    "Autunno": ((255, 157, 82), "Inizia l’autunno", "L’erba ricresce al ritmo normale."),
+    "Inverno": ((192, 229, 255), "Inizia l’inverno", "Con il freddo l’erba ricresce molto lentamente."),
+    "Primavera": ((255, 167, 205), "Inizia la primavera", "L’erba ricresce al doppio del ritmo normale."),
+    "Estate": ((255, 225, 112), "Inizia l’estate", "Con il caldo la ricrescita dell’erba rallenta."),
+}
 TERRAIN_ASSETS = {
     Terrain.TALL_GRASS: "erba-alta.png",
     Terrain.SHORT_GRASS: "erba.png",
+    Terrain.BARREN: "terra.png",
+    Terrain.WATER: "acqua.png",
 }
 GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
 
@@ -72,7 +89,7 @@ def prepara_interprete(scelta: str):
             sistema_llm.configura("groq")
 
             def llm(comando: str):
-                chiamate = sistema_llm.interpreta(comando)
+                chiamate = sistema_llm.interpreta(comando, partita=True)
                 ultima = sistema_llm.interpreta.ultima
                 return chiamate, ultima.get("errore") or ultima.get("testo", "")
 
@@ -98,12 +115,60 @@ def a_capo(testo: str, font: pygame.font.Font, larghezza: int) -> list[str]:
     return righe + ([riga] if riga else [])
 
 
-def rabbit_rect(rabbit: Rabbit) -> pygame.Rect:
-    x = MAP_ORIGIN[0] + rabbit.x * CELL + CELL // 2
-    y = MAP_ORIGIN[1] + rabbit.y * CELL + CELL // 2
-    rect = pygame.Rect(0, 0, *RABBIT_SIZE)
-    rect.midbottom = (x, y + 4)
-    rect.top = max(rect.top, MAP_ORIGIN[1])
+@dataclass
+class Camera:
+    """Vista sulla mappa: zoom a passi e offset in pixel a scala base (CELL)."""
+
+    zoom: float = ZOOM_MIN
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+
+    def clamp(self):
+        limit = MAP_PIXELS - MAP_PIXELS / self.zoom
+        self.offset_x = min(max(0.0, self.offset_x), limit)
+        self.offset_y = min(max(0.0, self.offset_y), limit)
+
+    def screen_to_map(self, pos: tuple[int, int]) -> tuple[float, float]:
+        return (
+            self.offset_x + (pos[0] - MAP_ORIGIN[0]) / self.zoom,
+            self.offset_y + (pos[1] - MAP_ORIGIN[1]) / self.zoom,
+        )
+
+    def map_to_screen(self, x: float, y: float) -> tuple[float, float]:
+        return (
+            MAP_ORIGIN[0] + (x - self.offset_x) * self.zoom,
+            MAP_ORIGIN[1] + (y - self.offset_y) * self.zoom,
+        )
+
+    def pan(self, dx: int, dy: int):
+        self.offset_x -= dx / self.zoom
+        self.offset_y -= dy / self.zoom
+        self.clamp()
+
+    def zoom_at(self, pos: tuple[int, int], steps: int):
+        """Cambia lo zoom mantenendo fermo il punto della mappa sotto il cursore."""
+        if steps == 0:
+            return
+        local_x = pos[0] - MAP_ORIGIN[0]
+        local_y = pos[1] - MAP_ORIGIN[1]
+        anchor_x = self.offset_x + local_x / self.zoom
+        anchor_y = self.offset_y + local_y / self.zoom
+        target = self.zoom + steps * ZOOM_STEP
+        self.zoom = round(min(ZOOM_MAX, max(ZOOM_MIN, target)), 2)
+        self.offset_x = anchor_x - local_x / self.zoom
+        self.offset_y = anchor_y - local_y / self.zoom
+        self.clamp()
+
+
+def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
+    center_x, center_y = camera.map_to_screen(
+        rabbit.x * CELL + CELL / 2, rabbit.y * CELL + CELL / 2
+    )
+    size = (max(1, round(RABBIT_SIZE[0] * camera.zoom)),
+            max(1, round(RABBIT_SIZE[1] * camera.zoom)))
+    rect = pygame.Rect(0, 0, *size)
+    rect.midbottom = (round(center_x), round(center_y + 4 * camera.zoom))
+    rect.top = max(rect.top, MAP_VIEW.top)
     return rect
 
 
@@ -162,10 +227,21 @@ class Game:
 
     def reset(self):
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
-        self.world = World(seed)
+        self.world = World(seed, survival=True)
+        for row in self.world.tiles:
+            for x, terrain in enumerate(row):
+                if terrain is Terrain.TALL_GRASS:
+                    row[x] = Terrain.SHORT_GRASS
+        self.camera = Camera()
+        self.panning = False
+        self.pan_last = (0, 0)
         self.dragging_speed = False
         self.paused = False
         self.elapsed_ms = 0
+        self.season_banner_ms = SEASON_BANNER_MS
+        self.season_animation_ms = 0
+        self.season_preview_index = -1
+        self.season_preview_ms = 0
         self.selected_id: int | None = None
         self.set_command_focus(False)
         self.comando = ""
@@ -188,6 +264,8 @@ class Game:
             self.elapsed_ms = 0
         elif key == pygame.K_F3 and self.paused:
             self.advance_tick()
+        elif key in (pygame.K_0, pygame.K_KP0) and not self.command_focused:
+            self.camera = Camera()
 
     def speed_fraction(self) -> float:
         return (self.slow_tick_ms - self.tick_ms) / (self.slow_tick_ms - self.fast_tick_ms)
@@ -207,20 +285,26 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
+        previous_result = self.world.challenge_won
+        previous_season = self.world.season
         self.world.step()
-        if self.world.finished:
+        if self.world.season != previous_season:
+            self.season_banner_ms = SEASON_BANNER_MS
+        if self.world.finished or self.world.challenge_won != previous_result:
             self.paused = True
             self.elapsed_ms = 0
 
     def select(self, pos: tuple[int, int]):
-        px, py = pos[0] - MAP_ORIGIN[0], pos[1] - MAP_ORIGIN[1]
-        x, y = px // CELL, py // CELL
+        if not MAP_VIEW.collidepoint(pos):
+            return
+        map_x, map_y = self.camera.screen_to_map(pos)
+        x, y = int(map_x // CELL), int(map_y // CELL)
         exact = next((r for r in self.world.rabbits if r.position == (x, y)), None)
         if exact is not None:
             self.selected_id = exact.id
             return
         for rabbit in reversed(self.world.rabbits):
-            if rabbit_rect(rabbit).collidepoint(pos):
+            if rabbit_rect(rabbit, self.camera).collidepoint(pos):
                 self.selected_id = rabbit.id
                 return
         if self.world.in_bounds(x, y):
@@ -256,19 +340,44 @@ class Game:
                 if rect.collidepoint(event.pos):
                     self.control(key)
                     return True
+            if SEASON_PREVIEW_BUTTON.collidepoint(event.pos):
+                self.season_preview_index = (self.season_preview_index + 1) % len(SEASONS)
+                self.season_preview_ms = SEASON_BANNER_MS
+                return True
             self.select(event.pos)
-        elif event.type == pygame.MOUSEMOTION and self.dragging_speed:
-            self.set_speed_from_x(event.pos[0])
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (2, 3):
+            if MAP_VIEW.collidepoint(event.pos):
+                self.panning = True
+                self.pan_last = event.pos
+                return True
+        elif event.type == pygame.MOUSEMOTION and (self.dragging_speed or self.panning):
+            if self.panning:
+                dx = event.pos[0] - self.pan_last[0]
+                dy = event.pos[1] - self.pan_last[1]
+                self.camera.pan(dx, dy)
+                self.pan_last = event.pos
+            if self.dragging_speed:
+                self.set_speed_from_x(event.pos[0])
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
             if self.dragging_speed:
                 self.set_speed_from_x(event.pos[0])
             self.dragging_speed = False
+        elif event.type == pygame.MOUSEBUTTONUP and event.button in (2, 3):
+            self.panning = False
+        elif event.type == pygame.MOUSEWHEEL:
+            pos = getattr(event, "pos", None)
+            if pos is not None and MAP_VIEW.collidepoint(pos):
+                self.camera.zoom_at(pos, event.y)
         elif event.type == pygame.WINDOWFOCUSLOST:
             self.dragging_speed = False
+            self.panning = False
             self.set_command_focus(False)
         return True
 
     def update(self, elapsed_ms: int):
+        self.season_animation_ms += elapsed_ms
+        self.season_banner_ms = max(0, self.season_banner_ms - elapsed_ms)
+        self.season_preview_ms = max(0, self.season_preview_ms - elapsed_ms)
         self.applica_comando()   # anche in pausa: il comando cambia subito il mondo
         if self.paused:
             return
@@ -312,6 +421,12 @@ class GameWindow:
             if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE):
                 self.toggle_fullscreen()
                 return None
+        if event.type == pygame.MOUSEWHEEL:
+            viewport = self.viewport(pygame.display.get_window_size())
+            x, y = pygame.mouse.get_pos()
+            pos = ((x - viewport.left) * LAYOUT_SIZE[0] // viewport.width,
+                   (y - viewport.top) * LAYOUT_SIZE[1] // viewport.height)
+            return pygame.event.Event(event.type, {**event.dict, "pos": pos})
         if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
             viewport = self.viewport(pygame.display.get_window_size())
             x, y = event.pos
@@ -348,15 +463,55 @@ class View:
         self.map_world: World | None = None
         self.map_state: tuple[int, bool] | None = None
         self.map_surface: pygame.Surface | None = None
+        self.zoom_key: tuple | None = None
+        self.zoom_surface: pygame.Surface | None = None
+        self.rabbit_sprites: dict[tuple[bool, tuple[int, int]], pygame.Surface] = {}
+        self.warning_region = None
+        self.warning_surface = None
+        self.season_layer = pygame.Surface(MAP_VIEW.size, pygame.SRCALPHA)
+        self.season_tints = {}
+        rng = Random(0)
+        self.season_particles = [
+            (rng.random(), rng.random(), rng.uniform(0.7, 1.3), rng.randint(3, 7))
+            for _ in range(72)
+        ]
+        self.season_banners = {}
+        for season, (color, heading_text, message) in SEASON_STYLES.items():
+            tint = pygame.Surface(MAP_VIEW.size).convert()
+            tint.fill(color)
+            tint.set_alpha(28)
+            self.season_tints[season] = tint
+            for preview, title in ((False, heading_text), (True, f"Anteprima · {season}")):
+                heading = self.title.render(title, True, color)
+                detail = self.body.render(message, True, TEXT)
+                width = max(heading.get_width(), detail.get_width()) + 56
+                banner = pygame.Surface((width, 86), pygame.SRCALPHA)
+                rect = banner.get_rect()
+                pygame.draw.rect(banner, PANEL, rect, border_radius=10)
+                pygame.draw.rect(banner, color, rect, width=2, border_radius=10)
+                banner.blit(heading, heading.get_rect(midtop=(rect.centerx, 12)))
+                banner.blit(detail, detail.get_rect(midtop=(rect.centerx, 48)))
+                self.season_banners[season, preview] = banner
         self.terrain_sprites = {
             tile: pygame.transform.smoothscale(
                 pygame.image.load(ASSETS / filename).convert(), (CELL, CELL)
             )
             for tile, filename in TERRAIN_ASSETS.items()
         }
+        self.wet_sprites = {
+            tile: self.terrain_sprites[tile].copy()
+            for tile in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS)
+        }
+        for sprite in self.wet_sprites.values():
+            sprite.fill((175, 240, 255), special_flags=pygame.BLEND_RGB_MULT)
+            sprite.fill((0, 8, 36), special_flags=pygame.BLEND_RGB_ADD)
         rabbit = pygame.image.load(ASSETS / "coniglio-trasparente.png").convert_alpha()
         self.rabbit_sprite = pygame.transform.smoothscale(
             rabbit.subsurface(rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
+        )
+        old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
+        self.old_rabbit_sprite = pygame.transform.smoothscale(
+            old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
         )
         self.tall_grass = self.short_grass = 0
 
@@ -364,7 +519,7 @@ class View:
         font = font or self.body
         self.screen.blit(font.render(text, True, color), position)
 
-    def draw_terrain(self, world: World):
+    def draw_terrain(self, world: World, camera: Camera):
         state = (world.terrain_version, world.daylight)
         if self.map_world is not world or self.map_state != state:
             size = (world.width * CELL, world.height * CELL)
@@ -373,27 +528,111 @@ class View:
             self.tall_grass = self.short_grass = 0
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
-                    sprite = self.terrain_sprites.get(tile)
-                    if sprite is not None:
-                        self.map_surface.blit(sprite, (x * CELL, y * CELL))
+                    sprite = self.terrain_sprites[tile]
+                    if (x, y) in world.wet_tiles:
+                        sprite = self.wet_sprites.get(tile, sprite)
+                    self.map_surface.blit(sprite, (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
-        self.screen.blit(self.map_surface, MAP_ORIGIN)
+            self.zoom_key = None
+        if world.epidemic_region is not None:
+            if world.epidemic_region != self.warning_region:
+                self.warning_region = world.epidemic_region
+                self.warning_surface = pygame.Surface(self.map_surface.get_size(), pygame.SRCALPHA)
+                for x, y in celle_di(self.warning_region, world.width):
+                    self.warning_surface.fill((249, 148, 77, 65), (x * CELL, y * CELL, CELL, CELL))
+        elif self.warning_region is not None:
+            self.warning_region = self.warning_surface = None
+        if camera.zoom == ZOOM_MIN:
+            self.screen.blit(self.map_surface, MAP_ORIGIN)
+            if world.epidemic_region is not None:
+                self.screen.blit(self.warning_surface, MAP_ORIGIN)
+            return
+        src_size = max(1, round(MAP_PIXELS / camera.zoom))
+        src_x = min(max(0, round(camera.offset_x)), MAP_PIXELS - src_size)
+        src_y = min(max(0, round(camera.offset_y)), MAP_PIXELS - src_size)
+        key = (state, camera.zoom, src_x, src_y, src_size,
+               id(self.warning_surface) if world.epidemic_region is not None else None)
+        if self.zoom_key != key:
+            source = pygame.Rect(src_x, src_y, src_size, src_size)
+            self.zoom_surface = pygame.transform.scale(
+                self.map_surface.subsurface(source), MAP_VIEW.size
+            )
+            if world.epidemic_region is not None:
+                warning = pygame.transform.scale(
+                    self.warning_surface.subsurface(source), MAP_VIEW.size
+                )
+                self.zoom_surface.blit(warning, (0, 0))
+            self.zoom_key = key
+        self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
 
-    def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool):
-        rect = rabbit_rect(rabbit)
+    def draw_season_particles(self, season: str, seconds: float):
+        color, _, _ = SEASON_STYLES[season]
+        self.season_layer.fill((0, 0, 0, 0))
+        particle_color = (*color, 210)
+        vertical_speed = -30 if season == "Estate" else 60
+        for left, top, speed, size in self.season_particles:
+            drift = math.sin(seconds * 2 + top * math.tau) * 18
+            x = round(left * MAP_PIXELS + drift) % MAP_PIXELS
+            y = round(top * MAP_PIXELS + seconds * vertical_speed * speed) % MAP_PIXELS
+            if season == "Estate":
+                pygame.draw.line(self.season_layer, particle_color, (x - size, y), (x + size, y))
+                pygame.draw.line(self.season_layer, particle_color, (x, y - size), (x, y + size))
+            elif season == "Autunno":
+                pygame.draw.ellipse(self.season_layer, particle_color,
+                                    (x - size, y - size // 2, 2 * size, size))
+                pygame.draw.line(self.season_layer, (*color, 140),
+                                 (x - size - 2, y + 1), (x + size - 2, y - 1))
+            elif season == "Inverno":
+                pygame.draw.circle(self.season_layer, particle_color, (x, y), size - 1)
+            else:
+                petal = max(1, size // 3)
+                for dx, dy in ((-petal, 0), (petal, 0), (0, -petal), (0, petal)):
+                    pygame.draw.circle(self.season_layer, particle_color, (x + dx, y + dy), petal)
+                pygame.draw.circle(self.season_layer, (255, 226, 137, 230), (x, y), 1)
+        self.screen.blit(self.season_layer, MAP_VIEW.topleft)
+
+    def draw_season_banner(self, season: str, remaining: int, preview: bool):
+        banner = self.season_banners[season, preview]
+        banner.set_alpha(round(255 * min(1.0, remaining / 850)))
+        self.screen.blit(banner, banner.get_rect(midtop=(MAP_VIEW.centerx, MAP_VIEW.top + 24)))
+
+    def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
+        size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
+        key = (old, size)
+        sprite = self.rabbit_sprites.get(key)
+        if sprite is None:
+            base = self.old_rabbit_sprite if old else self.rabbit_sprite
+            sprite = pygame.transform.scale(base, size)
+            self.rabbit_sprites[key] = sprite
+        return sprite
+
+    def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool, camera: Camera):
+        zoom = camera.zoom
+        rect = rabbit_rect(rabbit, camera)
         if selected:
-            pygame.draw.rect(self.screen, ACCENT, rect.inflate(6, 4), width=1, border_radius=4)
-        self.screen.blit(self.rabbit_sprite, rect)
-        if rabbit.life_day(world.tick) >= OLD_AGE_DAY:
-            skull = pygame.Rect(rect.centerx - 4, rect.top - 8, 9, 7)
+            pygame.draw.rect(self.screen, ACCENT,
+                             rect.inflate(round(6 * zoom), round(4 * zoom)),
+                             width=max(1, round(zoom)), border_radius=max(2, round(4 * zoom)))
+        is_old = rabbit.life_day(world.tick) >= OLD_AGE_DAY
+        self.screen.blit(self.rabbit_sprite_for(is_old, zoom), rect)
+        if is_old:
+            width, height = max(3, round(9 * zoom)), max(2, round(7 * zoom))
+            skull = pygame.Rect(0, 0, width, height)
+            skull.midbottom = (rect.centerx, rect.top - max(1, round(zoom)))
             pygame.draw.ellipse(self.screen, RED, skull)
-            pygame.draw.rect(self.screen, RED, (skull.x + 2, skull.y + 5, 5, 3))
-            pygame.draw.circle(self.screen, BACKGROUND, (skull.x + 2, skull.y + 3), 1)
-            pygame.draw.circle(self.screen, BACKGROUND, (skull.x + 6, skull.y + 3), 1)
+            pygame.draw.rect(self.screen, RED, (
+                skull.x + round(2 * zoom), skull.y + round(5 * zoom),
+                max(1, round(5 * zoom)), max(1, round(3 * zoom)),
+            ))
+            eye = max(1, round(zoom))
+            pygame.draw.circle(self.screen, BACKGROUND,
+                               (skull.x + round(2 * zoom), skull.y + round(3 * zoom)), eye)
+            pygame.draw.circle(self.screen, BACKGROUND,
+                               (skull.x + round(6 * zoom), skull.y + round(3 * zoom)), eye)
 
     def draw_sidebar(self, game: Game):
         world = game.world
@@ -402,32 +641,39 @@ class View:
         day, tick = calendar_time(world.tick)
         phase = "Luce" if world.daylight else "Notte"
         self.text(f"Giorno {day}  ·  {phase}", (x, 234), ACCENT, self.title)
-        self.text(f"Tick {tick} del giorno  ·  Globale {world.tick}", (x, 268), SUBTLE)
+        unit = "giorno" if world.days_until_season == 1 else "giorni"
+        season = world.season
+        self.text(season, (x, 268), SEASON_STYLES[season][0], self.small)
+        self.text(f" · {world.next_season} tra {world.days_until_season} {unit}",
+                  (x + self.small.size(season)[0], 268), TEXT, self.small)
+        if world.epidemic_region is not None:
+            self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
+                      (x, 290), WARNING, self.small)
+        elif world.last_epidemic is not None and world.last_epidemic[0] == world.day:
+            _, region, count = world.last_epidemic
+            self.text(f"Epidemia a {region} · morti: {count}", (x, 290), WARNING, self.small)
+        if world.challenge_won is None:
+            self.text(f"Traguardo: primavera al giorno {SPRING_START_DAY + 1}", (x, 312), TEXT, self.small)
+            self.text(f"Nascite invernali: {world.winter_births} / 1", (x, 332), TEXT, self.small)
+        else:
+            result = "Sfida superata" if world.challenge_won else "Sfida fallita"
+            self.text(f"{result} · Nascite invernali: {world.winter_births}", (x, 312),
+                      ACCENT if world.challenge_won else RED, self.small)
+            if game.paused and not world.finished:
+                self.text("F2 per continuare · F5 per riprovare", (x, 332), SUBTLE, self.small)
         for index in range(TICKS_PER_DAY):
-            rect = pygame.Rect(x + index * 32, 300, 28, 20)
+            rect = pygame.Rect(x + index * 32, 354, 28, 20)
             color = "#496944" if index < DAYLIGHT_TICKS else "#384b68"
             pygame.draw.rect(self.screen, color, rect, border_radius=3)
             if index == tick:
                 pygame.draw.rect(self.screen, TEXT, rect, width=1, border_radius=3)
             self.text(str(index), (rect.x + 10, rect.y - 1), TEXT, self.small)
         meteo = world.meteo
-
-        def giorni(regione):   # giorni che restano, contati per eccesso
-            passi = world.meteo_fine.get(regione, world.tick) - world.tick
-            return f" {-(-passi // TICKS_PER_DAY)}g" if passi > 0 else ""
-
-        cambiate = [r for r in REGIONS if meteo[r] != "normale"]
-        if not cambiate:
-            meteo_testo = "Meteo: normale"
-        elif len(cambiate) == len(REGIONS) and len(set(meteo.values())) == 1 \
-                and len(set(world.meteo_fine.values())) <= 1:
-            meteo_testo = f"Meteo: {meteo['nord']} ovunque{giorni('nord')}"
-        else:
-            # la riga è una sola: se l'elenco non ci sta, un riassunto
-            meteo_testo = "Meteo: " + ", ".join(f"{r} {meteo[r]}{giorni(r)}" for r in cambiate)
-            if self.small.size(meteo_testo)[0] > CONTROLS_WIDTH:
-                meteo_testo = f"Meteo cambiato in {len(cambiate)} regioni"
-        self.text(meteo_testo, (x, 326), SUBTLE, self.small)
+        diversi = [f"{meteo[r]} a {r}" for r in REGIONS if meteo[r] != "normale"]
+        if len(set(meteo.values())) == 1:
+            diversi = [] if meteo["nord"] == "normale" else [f"{meteo['nord']} ovunque"]
+        meteo_testo = "Meteo: " + (", ".join(diversi) if diversi else "normale")
+        self.text(a_capo(meteo_testo, self.small, CONTROLS_WIDTH)[0], (x, 382), SUBTLE, self.small)
 
         for i, (label, count) in enumerate((
             ("Conigli vivi", len(world.rabbits)),
@@ -435,17 +681,17 @@ class View:
             ("Erba alta", self.tall_grass),
             ("Erba bassa", self.short_grass),
         )):
-            self.text(label, (x, 350 + 24 * i))
-            self.text(str(count), (x + 189, 350 + 24 * i))
+            self.text(label, (x, 404 + 20 * i), TEXT, self.small)
+            self.text(str(count), (x + 189, 404 + 20 * i), TEXT, self.small)
 
-        self.text("Morti", (x, 460), SUBTLE)
+        self.text("Morti", (x, 486), SUBTLE, self.small)
         for i, cause in enumerate((DeathCause.HUNGER, DeathCause.ILLNESS,
                                    DeathCause.OLD_AGE, DeathCause.EPIDEMIC)):
             label = cause.value.capitalize()
             if cause is DeathCause.ILLNESS:
                 label = f"{label} ({ILLNESS_RISK}% al giorno)"
-            self.text(label, (x, 486 + 18 * i), TEXT, self.small)
-            self.text(str(world.deaths[cause]), (x + 189, 486 + 18 * i), TEXT, self.small)
+            self.text(label, (x, 505 + 14 * i), TEXT, self.small)
+            self.text(str(world.deaths[cause]), (x + 189, 505 + 14 * i), TEXT, self.small)
 
         pygame.draw.line(self.screen, "#40515c", (x, 564), (SIDEBAR.right - SIDEBAR_INSET, 564))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
@@ -454,6 +700,9 @@ class View:
             self.text("Premi F5 per ricominciare", (x, 615), TEXT)
         elif rabbit is None:
             self.text("Seleziona un coniglio sulla mappa", (x, 582), SUBTLE, self.small)
+            self.text("Terra marrone · sterile", (x, 612), SUBTLE, self.small)
+            self.text("Laghetto · non attraversabile", (x, 632), SUBTLE, self.small)
+            self.text("Riva umida · ricrescita più probabile", (x, 652), SUBTLE, self.small)
         else:
             born_day, born_tick = calendar_time(rabbit.born_at)
             life_day = rabbit.life_day(world.tick)
@@ -490,7 +739,7 @@ class View:
                                  (caret_x, COMMAND_BOX.bottom - 8))
             self.screen.set_clip(None)
         else:
-            suggerimento = "attendi la risposta..." if attesa else "es. fai piovere a nord, poi Invio"
+            suggerimento = "attendi la risposta..." if attesa else "es. ripristina l’erba a nord"
             self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
 
         righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
@@ -498,6 +747,10 @@ class View:
             colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
                 ACCENT if riga.startswith("Fatto") else TEXT)
             self.text(riga, (x, 806 + 18 * i), colore, self.small)
+        if not game.world.finished:
+            available = game.world.last_restore_day != game.world.day
+            label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
+            self.text(label, (x, 888), ACCENT if available else SUBTLE, self.small)
 
     def draw_speed(self, game: Game):
         self.text("Velocità", (CONTROLS_X, 171), TEXT, self.small)
@@ -531,16 +784,40 @@ class View:
         self.text(label, (FULLSCREEN_BUTTON.x + 9, FULLSCREEN_BUTTON.y + 5), TEXT, self.small)
         self.draw_speed(game)
 
+    def draw_zoom_hint(self, camera: Camera):
+        value = f"{camera.zoom:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        label = f"Zoom {value}×  ·  rotella per zoom  ·  0 reset"
+        text = self.small.render(label, True, SUBTLE)
+        rect = text.get_rect(bottomleft=(MAP_VIEW.left + 8, MAP_VIEW.bottom - 8))
+        backdrop = rect.inflate(12, 6)
+        pygame.draw.rect(self.screen, BACKGROUND, backdrop, border_radius=4)
+        pygame.draw.rect(self.screen, "#40515c", backdrop, width=1, border_radius=4)
+        self.screen.blit(text, rect)
+
     def draw(self, game: Game, fullscreen: bool):
         self.screen.fill(BACKGROUND)
-        self.draw_terrain(game.world)
-        map_clip = self.map_surface.get_rect(topleft=MAP_ORIGIN)
-        map_clip.y -= 8
-        map_clip.height += 8
+        self.draw_terrain(game.world, game.camera)
+        preview = game.season_preview_ms > 0
+        season = SEASONS[game.season_preview_index] if preview else game.world.season
+        self.screen.blit(self.season_tints[season], MAP_VIEW.topleft)
+        map_clip = MAP_VIEW.copy()
+        map_clip.y -= round(8 * game.camera.zoom)
+        map_clip.height += round(8 * game.camera.zoom)
         self.screen.set_clip(map_clip)
         for rabbit in game.world.rabbits:
-            self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id)
+            self.draw_rabbit(game.world, rabbit, rabbit.id == game.selected_id, game.camera)
         self.screen.set_clip(None)
+        self.draw_season_particles(season, game.season_animation_ms / 1000)
+        remaining = game.season_preview_ms if preview else game.season_banner_ms
+        if remaining:
+            self.draw_season_banner(season, remaining, preview)
+        self.draw_zoom_hint(game.camera)
+        pygame.draw.rect(self.screen, CONTROL, SEASON_PREVIEW_BUTTON, border_radius=6)
+        pygame.draw.rect(self.screen, SEASON_STYLES[season][0] if preview else "#40515c",
+                         SEASON_PREVIEW_BUTTON, width=1, border_radius=6)
+        label = "Stagione successiva" if preview else "Anteprima stagioni"
+        text = self.small.render(label, True, TEXT)
+        self.screen.blit(text, text.get_rect(center=SEASON_PREVIEW_BUTTON.center))
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)

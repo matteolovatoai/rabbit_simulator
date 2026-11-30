@@ -1,28 +1,32 @@
 """Gli effetti degli strumenti sul mondo (PROGETTO.md, sezioni 13.1-13.3).
 
-Il motore chiama `esegui(mondo, chiamata)` con una chiamata prodotta da un
+Il gioco chiama `esegui(world, chiamata)` con una chiamata prodotta da un
 interprete (baseline o LLM). La chiamata passa dallo stesso validatore della
-valutazione (strumenti.py) e solo dopo cambia il mondo.
+valutazione (strumenti.py) e solo dopo cambia il `World` di world.py.
 
-Interfaccia minima che il motore deve offrire nell'oggetto `mondo`:
+Corrispondenze con world.py:
 
-- mondo.terreno  matrice lato × lato di "erba", "terra", "acqua":
-                 mondo.terreno[riga][colonna], riga 0 = bordo nord,
-                 colonna 0 = bordo ovest
-- mondo.conigli  lista dei conigli vivi; ogni coniglio ha .riga e .colonna
-- mondo.meteo    dizionario regione -> evento, all'inizio tutto "normale"
-                 (crearlo con meteo_iniziale())
-- mondo.rng      random.Random con il seed della partita
+- erba = Terrain.TALL_GRASS (si può mangiare)
+- terra = Terrain.SHORT_GRASS (erba già mangiata, che può ricrescere)
+- acqua = Terrain.WATER
+- world.tiles[y][x]: y = riga (0 = bordo nord), x = colonna (0 = bordo ovest)
+
+Il meteo vive in `world.meteo` (regione -> evento). `World` non lo crea: lo
+crea `meteo_di(world)` la prima volta che serve, tutto "normale".
 
 Due funzioni servono al game loop, non agli strumenti:
 
-- ricrescita_del_giorno(mondo)  la ricrescita dell'erba con il meteo
-- consumo_fame(mondo, coniglio) 10 punti, 15 d'inverno
+- ricrescita_del_giorno(world)  sostituisce World.regrow_grass, con il meteo
+- consumo_fame(world, rabbit)   i punti di fame del passo: 10, 15 d'inverno
+
+Se world.py le usa, deve importarle dentro il metodo (import locale),
+perché azioni.py importa già world.py.
 """
 import math
 from functools import lru_cache
 
 from strumenti import normalizza, valida
+from world import DeathCause, Terrain
 
 REGIONI = ["nord", "sud", "ovest", "est", "centro"]   # "tutto" le comprende tutte
 
@@ -33,7 +37,7 @@ PROBABILITA_EPIDEMIA = 0.5
 
 
 # ---------------------------------------------------------------- regioni
-def regione_di(riga, colonna, lato):
+def regione_di(x, y, lato):
     """La regione di una cella. Ogni cella sta in una sola regione.
 
     Centro: il quadrato del terzo centrale. Il resto della mappa si divide
@@ -41,20 +45,19 @@ def regione_di(riga, colonna, lato):
     A pari distanza vince il primo in quest'ordine: nord, sud, ovest, est.
     """
     terzo = lato // 3
-    if terzo <= riga < lato - terzo and terzo <= colonna < lato - terzo:
+    if terzo <= y < lato - terzo and terzo <= x < lato - terzo:
         return "centro"
-    distanze = [(riga, "nord"), (lato - 1 - riga, "sud"),
-                (colonna, "ovest"), (lato - 1 - colonna, "est")]
+    distanze = [(y, "nord"), (lato - 1 - y, "sud"), (x, "ovest"), (lato - 1 - x, "est")]
     return min(distanze, key=lambda d: d[0])[1]
 
 
 @lru_cache(maxsize=4)
 def celle_per_regione(lato):
-    """Regione -> lista delle celle (riga, colonna). Calcolata una volta per lato."""
+    """Regione -> lista delle celle (x, y). Calcolata una volta per lato."""
     celle = {r: [] for r in REGIONI}
-    for riga in range(lato):
-        for colonna in range(lato):
-            celle[regione_di(riga, colonna, lato)].append((riga, colonna))
+    for y in range(lato):
+        for x in range(lato):
+            celle[regione_di(x, y, lato)].append((x, y))
     return celle
 
 
@@ -64,64 +67,73 @@ def celle_di(regione, lato):
     return celle_per_regione(lato)[regione]
 
 
-def meteo_iniziale():
-    return {r: "normale" for r in REGIONI}
+def meteo_di(world):
+    """Il meteo per regione; lo crea, tutto normale, la prima volta."""
+    if not hasattr(world, "meteo"):
+        world.meteo = {r: "normale" for r in REGIONI}
+    return world.meteo
+
+
+def _cambia_terreno(world, celle, da, a):
+    """Cambia in `a` le celle che sono `da`. Restituisce quante ne ha cambiate."""
+    n = 0
+    for x, y in celle:
+        if world.tiles[y][x] is da:
+            world.tiles[y][x] = a
+            n += 1
+    if n:
+        world.terrain_version += 1   # così la grafica ridisegna il terreno
+    return n
 
 
 # ---------------------------------------------------------------- i tre strumenti
-def ripristina_erba(mondo, regione):
+def ripristina_erba(world, regione):
     """Tutte le celle di terra della regione tornano erba. L'acqua non cambia."""
-    n = 0
-    for riga, colonna in celle_di(regione, len(mondo.terreno)):
-        if mondo.terreno[riga][colonna] == "terra":
-            mondo.terreno[riga][colonna] = "erba"
-            n += 1
+    n = _cambia_terreno(world, celle_di(regione, world.width), Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
     return {"messaggio": f"{n} celle tornano erba ({regione})"}
 
 
-def cambia_meteo(mondo, evento, regione):
+def cambia_meteo(world, evento, regione):
     """Il meteo resta finché il giocatore non lo cambia di nuovo."""
+    meteo = meteo_di(world)
     for r in REGIONI:
         if regione in ("tutto", r):
-            mondo.meteo[r] = evento
+            meteo[r] = evento
     return {"messaggio": f"meteo {evento} ({regione})"}
 
 
-def catastrofe(mondo, tipo, regione):
-    """Epidemia: ogni coniglio della regione muore con probabilità 50%.
+def catastrofe(world, tipo, regione):
+    """Epidemia: ogni coniglio della regione muore con probabilità 50%; le
+    morti si registrano come le altre (World.record_death).
     Incendio: l'erba della regione diventa terra; i conigli non muoiono subito.
-
-    Restituisce anche i conigli morti, così il motore libera le loro celle e
-    registra l'evento (PROGETTO.md, sezioni 9 e 11).
     """
-    lato = len(mondo.terreno)
     if tipo == "epidemia":
-        morti = [c for c in mondo.conigli
-                 if (regione == "tutto" or regione_di(c.riga, c.colonna, lato) == regione)
-                 and mondo.rng.random() < PROBABILITA_EPIDEMIA]
-        id_morti = {id(c) for c in morti}
-        mondo.conigli[:] = [c for c in mondo.conigli if id(c) not in id_morti]
-        return {"messaggio": f"epidemia ({regione}): {len(morti)} conigli morti", "morti": morti}
+        sopravvissuti, morti = [], 0
+        for rabbit in world.rabbits:
+            colpito = regione == "tutto" or regione_di(rabbit.x, rabbit.y, world.width) == regione
+            if colpito and world.rng.random() < PROBABILITA_EPIDEMIA:
+                world.record_death(rabbit, DeathCause.EPIDEMIC)
+                morti += 1
+            else:
+                sopravvissuti.append(rabbit)
+        world.rabbits = sopravvissuti
+        return {"messaggio": f"epidemia ({regione}): {morti} conigli morti"}
 
-    n = 0
-    for riga, colonna in celle_di(regione, lato):
-        if mondo.terreno[riga][colonna] == "erba":
-            mondo.terreno[riga][colonna] = "terra"
-            n += 1
-    return {"messaggio": f"incendio ({regione}): {n} celle d'erba bruciate", "morti": []}
+    n = _cambia_terreno(world, celle_di(regione, world.width), Terrain.TALL_GRASS, Terrain.SHORT_GRASS)
+    return {"messaggio": f"incendio ({regione}): {n} celle d'erba bruciate"}
 
 
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
           "catastrofe": catastrofe}
 
 
-def esegui(mondo, chiamata):
+def esegui(world, chiamata):
     """Valida e applica una chiamata. Se non è valida, il mondo non cambia."""
     chiamata = normalizza(chiamata)
     motivo = valida(chiamata)
     if motivo:
         return {"eseguita": False, "chiamata": chiamata, "messaggio": motivo}
-    esito = AZIONI[chiamata["tool"]](mondo, **chiamata["args"])
+    esito = AZIONI[chiamata["tool"]](world, **chiamata["args"])
     return {"eseguita": True, "chiamata": chiamata, **esito}
 
 
@@ -148,20 +160,19 @@ def quote_di_ricrescita(meteo, lato, rng=None):
     return intere
 
 
-def ricrescita_del_giorno(mondo):
-    """All'inizio di un nuovo giorno: celle di terra scelte a caso tornano erba,
-    secondo le quote del meteo. Restituisce quante celle sono ricresciute."""
-    lato = len(mondo.terreno)
+def ricrescita_del_giorno(world):
+    """All'inizio di un nuovo giorno: celle di terra scelte a caso tornano
+    erba, secondo le quote del meteo. Restituisce quante sono ricresciute."""
+    lato = world.width
     totale = 0
-    for regione, n in quote_di_ricrescita(mondo.meteo, lato, mondo.rng).items():
-        terra = [(r, c) for r, c in celle_per_regione(lato)[regione] if mondo.terreno[r][c] == "terra"]
-        for riga, colonna in mondo.rng.sample(terra, min(n, len(terra))):
-            mondo.terreno[riga][colonna] = "erba"
-            totale += 1
+    for regione, n in quote_di_ricrescita(meteo_di(world), lato, world.rng).items():
+        terra = [(x, y) for x, y in celle_per_regione(lato)[regione]
+                 if world.tiles[y][x] is Terrain.SHORT_GRASS]
+        totale += _cambia_terreno(world, world.rng.sample(terra, min(n, len(terra))),
+                                  Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
     return totale
 
 
-def consumo_fame(mondo, coniglio):
+def consumo_fame(world, rabbit):
     """I punti di fame che il coniglio perde in questo passo."""
-    regione = regione_di(coniglio.riga, coniglio.colonna, len(mondo.terreno))
-    return CONSUMO_FAME[mondo.meteo[regione]]
+    return CONSUMO_FAME[meteo_di(world)[regione_di(rabbit.x, rabbit.y, world.width)]]

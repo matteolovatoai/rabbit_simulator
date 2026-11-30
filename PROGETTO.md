@@ -302,9 +302,10 @@ Il canvas originale comprendeva anche volpi e altre famiglie di azioni: aggiunge
 Le regole principali del game loop sono definite. Prima o durante l'implementazione restano da fissare queste convenzioni tecniche, senza considerarle già concordate:
 
 - Velocità dei passi, controlli dell'interfaccia e come si scrive il comando dentro la finestra pygame. Il gioco è in Python con pygame.
-- Suddivisione delle regioni nord, sud, est, ovest e centro sulla matrice 128 × 128, ed eventuali sovrapposizioni.
-- Quantità di celle riportate a erba da `ripristina_erba`.
-- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo (per esempio 15 × 0,3 = 4,5).
+- Suddivisione delle regioni sulla matrice 128 × 128. **Proposta in `azioni.py`, da confermare:** il centro è il quadrato del terzo centrale (righe e colonne 42-85); il resto si divide lungo le diagonali, e ogni cella va al bordo più vicino. Ogni cella sta in una sola regione: nord e sud 3.654 celle, ovest ed est 3.570, centro 1.936.
+- Quantità di celle riportate a erba da `ripristina_erba`. **Proposta in `azioni.py`, da confermare:** tutte le celle di terra della regione.
+- Arrotondamento della quota di ricrescita che spetta a ogni regione con il meteo. **Proposta in `azioni.py`, da confermare:** si arrotonda il totale e lo si divide con il metodo dei resti più grandi, con i pareggi decisi dal seed. Con tutto il meteo normale il totale resta esattamente 15; in media nord e sud ricevono 3,5 celle al giorno, ovest ed est 3,0, il centro 2,0.
+- Collegamento di `azioni.py` al motore: `esegui(mondo, chiamata)` per i comandi, `ricrescita_del_giorno(mondo)` al posto della ricrescita di 15 celle su tutta la mappa, `consumo_fame(mondo, coniglio)` al posto dei 10 punti fissi. L'interfaccia richiesta (terreno, conigli con riga e colonna, meteo, rng) è descritta in testa al file.
 - Origine e orientamento delle coordinate della matrice.
 - Probabilità esatta di scegliere 1 o 2 tile nei giorni 3–5; la scelta casuale è confermata, ma non è stata assegnata esplicitamente una distribuzione.
 - Scelta della cella del neonato quando più celle adiacenti sono disponibili e uso di adiacenza soltanto ortogonale o anche diagonale.

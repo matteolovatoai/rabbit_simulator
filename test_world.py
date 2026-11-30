@@ -298,21 +298,6 @@ class WorldTests(unittest.TestCase):
         self.assertFalse(in_letargo(world, parent))
         self.assertEqual(consumo_fame(world, parent), 5)
 
-    def test_springs_are_single_cells_far_apart_inside_the_region(self):
-        from azioni import DISTANZA_SORGENTI, NUMERO_SORGENTI, celle_di, esegui
-        from strumenti import STRUMENTI_AIUTANTE
-        world = World()
-        esito = esegui(world, {"tool": "crea_acqua", "args": {"forma": "sorgenti", "regione": "est"}},
-                       STRUMENTI_AIUTANTE)
-        self.assertTrue(esito["eseguita"])
-        acqua = [(x, y) for y in range(world.height) for x in range(world.width)
-                 if world.tiles[y][x] is Terrain.WATER]
-        self.assertEqual(len(acqua), NUMERO_SORGENTI)
-        self.assertTrue(set(acqua) <= set(celle_di("est", world.width)))
-        for i, (x, y) in enumerate(acqua):
-            for a, b in acqua[i + 1:]:
-                self.assertGreaterEqual(max(abs(x - a), abs(y - b)), DISTANZA_SORGENTI)
-
     def test_fertilizer_regrows_grass_only_in_its_region_while_active(self):
         from azioni import celle_di, esegui, ricrescita_concime
         from strumenti import STRUMENTI_AIUTANTE

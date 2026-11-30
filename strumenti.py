@@ -17,9 +17,9 @@ STRUMENTI = {
 
 
 def normalizza(chiamata):
-    """Applica il valore predefinito: senza regione vale "tutto" (sezione 13.4)."""
+    """Toglie gli argomenti vuoti. Non c'è nessun valore predefinito: una
+    chiamata senza regione non passa il validatore (sezione 13.4)."""
     args = {k: v for k, v in chiamata.get("args", {}).items() if v not in (None, "")}
-    args.setdefault("regione", "tutto")
     return {"tool": chiamata.get("tool"), "args": args}
 
 

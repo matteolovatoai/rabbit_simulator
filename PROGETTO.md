@@ -259,7 +259,7 @@ Ogni catastrofe colpisce una cosa sola, così si capisce cosa ha causato cosa.
 
 ### 13.4 Regole dei comandi
 
-- **Regione mancante:** se il comando non dice dove, vale `tutto`.
+- **Regione obbligatoria:** ogni azione ha bisogno di una regione detta dal giocatore. Se il comando non dice dove, l'azione non si esegue: il validatore la rifiuta e l'LLM chiede in quale regione. "Ovunque", "dappertutto" o "su tutta la mappa" valgono `tutto`. In un comando con più azioni, una regione detta una volta vale anche per le azioni che seguono: "fai piovere a nord e ripristina l'erba" fa piovere e ripristina l'erba a nord. L'LLM lo fa già senza una regola esplicita nel prompt; la baseline fa comunque una sola azione. Prima la regola era "senza regione vale `tutto`": il cambio, deciso nella giornata 12 dopo le prime misure, è nel registro.
 - **Più azioni:** il motore esegue tutte le chiamate valide prodotte dall'interprete. La baseline propone al massimo una chiamata per comando.
 - **Valido in parte:** si esegue solo la parte valida, e il sistema dice cosa non ha fatto.
 - **Inglese:** i comandi in inglese rientrano nell'ambito della valutazione. La baseline usa le parole chiave definite in `baseline.py`.
@@ -279,9 +279,9 @@ Come nel kit del corso:
 
 La latenza e le chiamate scartate dal validatore si registrano, ma non sono metriche da battere.
 
-L'eval set (`eval_set.jsonl`) ha 27 casi: diretti (6), parafrasi (7), senza regione (2), più azioni (2), validi in parte (1), inglese (2), fuori ambito (5) e manipolazione (2). Si aggiungono 5 casi scritti da un compagno che non ha visto il prompt.
+L'eval set (`eval_set.jsonl`) ha 27 casi: diretti (6), parafrasi (7), senza regione (2, da rifiutare), più azioni (2), validi in parte (1), inglese (2), fuori ambito (5) e manipolazione (2). Si aggiungono 5 casi scritti da un compagno che non ha visto il prompt.
 
-La **baseline** è l'interprete a parole chiave (`baseline.py`): una sola azione per comando, regione da un elenco di parole, `tutto` se manca. È fissata prima di vedere i risultati dell'LLM e non si ritocca dopo. Il riferimento minimo «rifiuta sempre» fa 7/27 = 0,26.
+La **baseline** è l'interprete a parole chiave (`baseline.py`): una sola azione per comando, regione da un elenco di parole; senza regione la sua chiamata viene rifiutata dal validatore. È fissata prima di vedere i risultati dell'LLM e non si ritocca dopo, salvo per seguire un cambio di regola (vedi il registro). Il riferimento minimo «rifiuta sempre» fa 9/27 = 0,33.
 
 I rischi indicati dal gruppo riguardano errori negli argomenti e limiti o latenza di Groq/Gemini. Il game loop non deve dipendere dal modello: se l'API non risponde, il mondo continua a girare.
 

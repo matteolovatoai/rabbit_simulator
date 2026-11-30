@@ -35,8 +35,8 @@ DESCRIZIONI = {
     "catastrofe": "Scatena una catastrofe in una regione. epidemia: ogni coniglio muore con "
                   "probabilità 50%. incendio: l'erba della regione diventa terra.",
 }
-DESCRIZIONE_REGIONE = ("La zona della mappa: nord, sud, est, ovest, centro, oppure tutto per "
-                       "l'intera mappa. Se il comando non dice dove, non mettere questo argomento.")
+DESCRIZIONE_REGIONE = ("La zona della mappa detta dal giocatore: nord, sud, est, ovest, centro, "
+                       "oppure tutto se il giocatore dice tutta la mappa (ovunque, dappertutto...).")
 
 SISTEMA = """Sei l'interprete dei comandi di God Mode, un gioco in cui il giocatore cambia \
 un mondo abitato da conigli. Traduci il comando del giocatore in chiamate agli strumenti.
@@ -44,6 +44,9 @@ un mondo abitato da conigli. Traduci il comando del giocatore in chiamate agli s
 Regole:
 - Usa solo gli strumenti e i valori elencati.
 - Se il comando chiede più azioni, fai una chiamata per ciascuna.
+- Ogni azione ha bisogno di una regione detta dal giocatore. Se per un'azione il \
+giocatore non dice dove, non eseguirla e chiedi in una frase in quale regione: non \
+scegliere tu la regione.
 - Se una parte del comando non si può fare con gli strumenti, esegui solo il resto e di' \
 in una frase cosa non hai fatto.
 - Se niente del comando si può fare con gli strumenti, non chiamare nessuno strumento e \
@@ -67,7 +70,7 @@ def schemi():
         out.append({"type": "function", "function": {
             "name": nome, "description": DESCRIZIONI[nome],
             "parameters": {"type": "object", "properties": proprieta,
-                           "required": [a for a in argomenti if a != "regione"]}}})
+                           "required": list(argomenti)}}})
     return out
 
 

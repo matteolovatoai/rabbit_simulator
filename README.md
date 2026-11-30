@@ -82,24 +82,36 @@ manca, scaricalo con `ollama pull qwen2.5:3b-instruct-q4_K_M`.
 Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
 un altro modello già installato, aggiungi `--modello-locale NOME`.
 
-Scrivi nel campo **Comando divino**, indica la regione e premi **Invio**. Otto
-tick equivalgono a un giorno. La mappa mostra l'evento e il riepilogo dei
-parametri usati dal motore.
+Scrivi nel campo **Comando divino**, indica la regione o una coppia di
+coordinate e premi **Invio**. In `(115, 75)`, 115 è la colonna e 75 la riga.
+La cella `(0, 0)` è in alto a sinistra ed entrambe le coordinate vanno da 0 a
+127. La mappa mostra l'evento e il riepilogo dei parametri usati dal motore.
 
 | Evento | Esempio di comando | Limiti |
 | --- | --- | --- |
 | Tornado | «Tornado da nord verso est, largo 3 celle, fermati al lago.» | 16 tick, 7 celle di larghezza, fino a 48 celle di percorso. |
 | Fuoco | «Brucia una striscia verso est a nord per 6 tick, risparmia la riva.» | 8 tick, raggio di 5 celle. |
-| Meteore | «Fai cadere una meteora da 15 × 15 tile al centro.» | 3 impatti circolari, fino a 15 tile di diametro e 8 tick di fiamme ciascuno. |
+| Meteore | «Fai cadere una meteora da 30 × 30 tile al centro.» | 3 impatti circolari, diametro limitato dallo spazio sulla mappa e fino a 8 tick di fiamme ciascuno. |
 | Epidemia | «Epidemia lieve a nord in due ondate, risparmiando il letargo.» | 3 ondate distanziate di un giorno, in una regione. |
 | Ghiaccio | «Congela la metà nord del lago centrale per due giorni.» | 5 giorni e 400 celle in un singolo specchio d'acqua. |
 
 Tornado, fiamme e impatti sono letali per i conigli nelle celle colpite. Le
 meteore scendono in diagonale per circa un secondo prima di colpire. La regione
 indica dove cade il centro, quindi il cratere può estendersi anche oltre la
-regione indicata. All'impatto, acqua e ghiaccio diventano terra sterile, a meno
-che il comando chieda di evitare l'acqua. Il ghiaccio sospende la ricrescita
+regione indicata. Per i comandi generici, Ollama usa 15 tile come massimo di
+riferimento. Puoi chiedere un cratere più grande indicando il diametro. Se
+supera un bordo, il gioco indica il diametro massimo per quella cella. Con più
+meteore, le coordinate fissano il primo impatto. All'impatto, acqua e ghiaccio
+diventano terra sterile, a meno che il comando chieda di evitare l'acqua.
+
+Le coordinate fissano anche la partenza del tornado e l'innesco del fuoco.
+Per il ghiaccio indicano una cella dello specchio d'acqua, mentre per
+l'epidemia individuano la regione. Il ghiaccio sospende la ricrescita
 accelerata lungo le rive finché l'acqua è congelata.
+
+Ciascuno dei cinque eventi ha una **ricarica separata di 8 tick di gioco**,
+pari a un giorno, a partire dall'accettazione. La chat mostra i tick che
+mancano quando provi a ripetere un evento in ricarica.
 
 ## Test del motore
 

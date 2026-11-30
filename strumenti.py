@@ -6,6 +6,8 @@ l'interprete, non la validazione.
 Una chiamata è un dizionario: {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}}
 """
 
+from world import MAP_SIZE
+
 REGIONI = ["nord", "sud", "est", "ovest", "centro", "tutto"]
 
 # per ogni strumento: argomento -> valori ammessi
@@ -34,11 +36,15 @@ STRUMENTI_PARTITA = {
     "cambia_meteo": {"evento": ["pioggia", "normale"], "regione": REGIONI},
 }
 
-# Parametri dei comandi divini. Una regione esplicita è sempre obbligatoria.
+# Parametri dei comandi divini. Il bersaglio può essere una regione o una cella.
 BERSAGLI = ["centro", "bordo_nord", "bordo_sud", "bordo_est", "bordo_ovest",
             "vicino_ai_conigli", "vicino_all_acqua"]
 PUNTI_CARDINALI = ["nord", "sud", "est", "ovest"]
-DIAMETRO_METEORA_MAX = 15
+POSIZIONE_EVENTO = {
+    "regione": {"enum": REGIONI_AIUTANTE, "default": None},
+    "x": {"type": "integer", "minimum": 0, "maximum": MAP_SIZE - 1, "default": None},
+    "y": {"type": "integer", "minimum": 0, "maximum": MAP_SIZE - 1, "default": None},
+}
 
 PARAMETRI_EVENTI = {
     "tornado": {
@@ -59,8 +65,8 @@ PARAMETRI_EVENTI = {
     "meteore": {
         "bersaglio": {"enum": BERSAGLI, "default": "centro"},
         "numero": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
-        "diametro": {"type": "integer", "minimum": 1, "maximum": DIAMETRO_METEORA_MAX, "default": None},
-        "raggio": {"type": "integer", "minimum": 1, "maximum": DIAMETRO_METEORA_MAX // 2, "default": 2},
+        "diametro": {"type": "integer", "minimum": 1, "default": None},
+        "raggio": {"type": "integer", "minimum": 1, "default": 2},
         "distanza_minima": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6},
         "durata_tick": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
         "evita_acqua": {"type": "boolean", "default": False},
@@ -83,10 +89,14 @@ def parametri_evento(nome, args):
     """Restituisce i parametri completi, o solleva ValueError con il limite violato."""
     if not isinstance(args, dict):
         raise ValueError("Gli argomenti dell'evento devono essere un oggetto.")
-    regole = {"regione": {"enum": REGIONI_AIUTANTE}, **PARAMETRI_EVENTI[nome]}
+    regole = {**POSIZIONE_EVENTO, **PARAMETRI_EVENTI[nome]}
     estranei = args.keys() - regole.keys()
     if estranei:
         raise ValueError(f"Parametri sconosciuti: {', '.join(sorted(estranei))}.")
+    if ("x" in args) != ("y" in args):
+        raise ValueError("Indica entrambe le coordinate: x (colonna) e y (riga).")
+    if "x" not in args and "regione" not in args:
+        raise ValueError(f"Indica una regione o le coordinate per {nome}.")
     completi = {}
     for arg, regola in regole.items():
         if arg not in args:
@@ -98,9 +108,10 @@ def parametri_evento(nome, args):
         if "enum" in regola and valore not in regola["enum"]:
             raise ValueError(f"{arg}: scegli tra {', '.join(regola['enum'])}.")
         if regola.get("type") == "integer":
-            minimo, massimo = regola["minimum"], regola["maximum"]
-            if type(valore) is not int or not minimo <= valore <= massimo:
-                raise ValueError(f"{arg}: serve un intero da {minimo} a {massimo} per {nome}.")
+            minimo, massimo = regola["minimum"], regola.get("maximum")
+            if type(valore) is not int or valore < minimo or (massimo is not None and valore > massimo):
+                intervallo = f"da {minimo} a {massimo}" if massimo is not None else f"di almeno {minimo}"
+                raise ValueError(f"{arg}: serve un intero {intervallo} per {nome}.")
         if regola.get("type") == "boolean" and type(valore) is not bool:
             raise ValueError(f"{arg}: indica vero o falso.")
         completi[arg] = valore

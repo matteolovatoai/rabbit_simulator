@@ -81,16 +81,14 @@ def stato(world):
 def stato_in_testo(world):
     giorno = world.tick // TICKS_PER_DAY + 1
     righe = [f"Giorno {giorno}. Conigli vivi: {len(world.rabbits)}."]
-    if getattr(world, "survival", False):   # la sfida del gioco: stagioni per regione ed epidemie
-        stagioni = ", ".join(f"{r} {world.season_of(r)} (poi {world.next_season_of(r)})"
-                             for r in REGIONI_AIUTANTE if world.season_of(r))
-        righe.append(f"Stagioni: {stagioni}; il centro non ha stagione. Le stagioni ruotano fra "
-                     f"{world.days_until_season} giorni.")
+    if getattr(world, "survival", False):
+        righe.append(f"Stagione su tutta la mappa: {world.season}. "
+                     f"Tra {world.days_until_season} giorni arriva la prossima stagione ({world.next_season}).")
         if world.epidemic_region:
             righe.append(f"Attenzione: domani epidemia a {world.epidemic_region} "
                          "(ogni coniglio lì muore con probabilità 50%).")
         else:
-            giorni = EPIDEMIC_INTERVAL - world.season_day % EPIDEMIC_INTERVAL
+            giorni = EPIDEMIC_INTERVAL - world.epidemic_day
             righe.append(f"Prossima epidemia fra {giorni} giorni, nella regione che avrà più conigli.")
     righe.append("regione | conigli | cibo medio (0-100) | erba alta | acqua | meteo")
     for r, s in stato(world).items():
@@ -130,10 +128,8 @@ def regole(world, memoria=None):
     piu_popolata = max(abitate, key=lambda r: s[r]["conigli"])
     if s[piu_popolata]["acqua_pct"] == 0:   # prima di tutto da mangiare dove c'è la colonia
         return [{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": piu_popolata}}]
-    sfida = getattr(world, "survival", False)
-    inverno = [r for r in abitate if sfida and world.season_of(r) == "Inverno"]
-    inverno_vicino = inverno + [r for r in abitate if sfida and world.next_season_of(r) == "Inverno"
-                                and world.days_until_season <= 5]
+    inverno = abitate if world.season == "Inverno" else []
+    inverno_vicino = abitate if world.next_season == "Inverno" and world.days_until_season <= 5 else inverno
     senza_posto = [r for r in inverno_vicino if s[r]["conigli"] > s[r]["posti_tana"]]
     if senza_posto:
         r = max(senza_posto, key=lambda r: s[r]["conigli"] - s[r]["posti_tana"])
@@ -183,10 +179,8 @@ giorno su tutta la mappa.
 torna alta con probabilità {round(PROBABILITA_RIVA * 100)}%.
 - La ricrescita raddoppia con la pioggia, scende a un terzo con la siccità, si ferma con \
 l'inverno; cambia anche con la stagione.
-- Ogni regione esterna ha la sua stagione e ogni 15 giorni le stagioni ruotano in senso \
-orario (nord, est, sud, ovest); il centro non ha stagione. D'inverno l'erba ricresce \
-pochissimo, in primavera il doppio: i conigli possono spostarsi verso la regione dove \
-sta arrivando la primavera.
+- La stessa stagione vale su tutta la mappa e cambia ogni 15 giorni. D'inverno l'erba \
+ricresce pochissimo, in primavera il doppio.
 - L'acqua non si attraversa e non si toglie: i conigli devono arrivarci a piedi.
 - Il concime fa ricrescere un po' d'erba (5% al giorno) in tutta una regione per 5 giorni, \
 anche lontano dall'acqua.

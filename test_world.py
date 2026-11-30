@@ -7,7 +7,7 @@ from unittest.mock import patch
 from azioni import (aggiorna_eventi, aggiorna_meteore, celle_di_riva, esegui, esegui_comando_divino,
                     prato_umido_attivo, regione_di)
 from baseline import interpreta
-from world import (HUNGRY_FOOD, MATURE_AGE, METEORA_VOLO_MS, TICKS_PER_DAY,
+from world import (HUNGRY_FOOD, MATURE_AGE, METEORA_VOLO_MS, SEASON_DAYS, TICKS_PER_DAY,
                    DeathCause, Terrain, World, calendar_time)
 
 
@@ -390,7 +390,7 @@ class WorldTests(unittest.TestCase):
             world.tiles[64][70] = Terrain.TALL_GRASS        # erba a est
             rabbit = world.new_rabbit(64, 64)
             world.rabbits = [rabbit]
-            world.tick = 17 * 8                              # primavera, di giorno
+            world.tick = 2 * SEASON_DAYS * TICKS_PER_DAY      # primavera, di giorno
             rabbit.born_at = world.tick - MATURE_AGE         # giovane appena adulto
             rabbit.dispersal = 2 if survival else None       # nella sfida: verso sud
             world.daytime_actions([rabbit], {rabbit.position})
@@ -402,18 +402,17 @@ class WorldTests(unittest.TestCase):
         rabbit.food = DISPERSAL_MIN_FOOD - 1                 # con fame torna a cercare erba
         self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
         rabbit.food = 100
-        rabbit.x, rabbit.y = 10, 64                          # a ovest, che all'inizio è in inverno
-        world.tick = 3 * 8                                   # d'inverno resta nella tana
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
         rabbit.born_at = world.tick - MATURE_AGE
-        self.assertEqual(world.season_of("ovest"), "Inverno")
+        self.assertEqual(world.season, "Inverno")
         self.assertIsNone(world.dispersal_direction(rabbit, rabbit.age(world.tick)))
 
     def test_burrows_stop_hunger_and_draw_rabbits_in_winter(self):
         from azioni import consumo_fame, esegui
         from strumenti import STRUMENTI_AIUTANTE
         world = World(survival=True)
-        world.tick = 15 * 8                                  # inverno al nord, di giorno
-        self.assertEqual(world.season_of("nord"), "Inverno")
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        self.assertEqual(world.season, "Inverno")
         rabbit = world.new_rabbit(60, 30)
         world.rabbits = [rabbit]
         esito = esegui(world, {"tool": "scava_tane", "args": {"regione": "nord"}}, STRUMENTI_AIUTANTE)
@@ -439,7 +438,7 @@ class WorldTests(unittest.TestCase):
         from azioni import ricrescita_sparsa
         world = World(survival=True)
         world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
-        world.tick = 30 * 8                                  # primavera al nord
+        world.tick = 2 * SEASON_DAYS * TICKS_PER_DAY
         with patch("azioni.CERCHI_ERBA", 20):
             nate = ricrescita_sparsa(world)
         self.assertGreater(nate, 0)
@@ -450,16 +449,10 @@ class WorldTests(unittest.TestCase):
         vicine = sum((x + dx, y + dy) in alte for dx in (-1, 0, 1) for dy in (-1, 0, 1))
         self.assertGreater(vicine, 1)
 
-    def test_three_urges_escape_winter_eat_and_wander(self):
+    def test_rabbits_wander_when_full_and_seek_grass_when_hungry(self):
         world = World(survival=True)
         world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
-        # all'inizio l'ovest è in inverno: chi è lì scappa verso una regione migliore
-        rabbit = world.new_rabbit(10, 64)
-        world.rabbits = [rabbit]
-        self.assertTrue(world.winter_coming(10, 64))
-        world.daytime_actions([rabbit], {rabbit.position})
-        self.assertEqual(rabbit.position, (12, 64))          # 2 celle verso est: va al sud, in primavera
-        # al nord (autunno) un coniglio sazio gira, uno affamato va verso l'erba
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
         sazio = world.new_rabbit(64, 20)
         world.tiles[20][70] = Terrain.TALL_GRASS
         world.rabbits = [sazio]
@@ -583,32 +576,51 @@ class WorldTests(unittest.TestCase):
         self.assertGreater(esegui(world, restore)["celle"], 0)
         self.assertIs(world.tiles[41][64], Terrain.BARREN)
 
-    def test_seasons_and_wet_meadow_affect_dawn_regrowth(self):
+    def test_global_season_changes_every_fifteen_days(self):
+        from azioni import totale_di_ricrescita
         world = World(survival=True)
-        self.assertEqual([world.season_of(r) for r in ("nord", "est", "sud", "ovest", "centro")],
-                         ["Autunno", "Estate", "Primavera", "Inverno", None])
-        self.assertEqual(world.days_until_season, 15)
-        world.tick = 15 * 8                                  # prima rotazione, in senso orario
-        self.assertEqual([world.season_of(r) for r in ("nord", "est", "sud", "ovest")],
-                         ["Inverno", "Autunno", "Estate", "Primavera"])
-        self.assertEqual((world.season_factor("nord"), world.season_factor("centro")), (0.2, 1.0))
+        for index, (season, following, factor, growth) in enumerate((
+            ("Autunno", "Inverno", 1.0, 5),
+            ("Inverno", "Primavera", 0.2, 1),
+            ("Primavera", "Estate", 2.0, 10),
+            ("Estate", "Autunno", 1.75, 9),
+        )):
+            with self.subTest(season=season):
+                world.tick = index * SEASON_DAYS * TICKS_PER_DAY
+                self.assertEqual((world.season, world.next_season, world.season_factor), (season, following, factor))
+                self.assertEqual(world.days_until_season, SEASON_DAYS)
+                self.assertEqual(totale_di_ricrescita(world), growth)
+                world.tick += SEASON_DAYS * TICKS_PER_DAY - 1
+                self.assertEqual((world.season, world.days_until_season), (season, 1))
+                world.tick += 1
+                self.assertEqual(world.season, following)
 
+    def test_wet_meadow_retains_its_regrowth_bonus_in_winter(self):
+        world = World(survival=True)
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
         world.tiles = [[Terrain.BARREN] * world.width for _ in range(world.height)]
         wet_x, wet_y = next(iter(world.wet_tiles))
         world.tiles[wet_y][wet_x] = Terrain.SHORT_GRASS
         world.tiles[9][9] = Terrain.SHORT_GRASS
-        # qui si prova l'estrazione pesata: i cerchi d'erba (azioni.ricrescita_sparsa) sono spenti
-        # e ricresce una cella sola; (9, 9) è al nord, in inverno, la riva umida al centro
-        with patch.object(world.rng, "random", return_value=0.5), patch("azioni.CERCHI_ERBA", 0), \
-                patch("azioni.GRASS_REGROWTH", 1):
+        # In inverno ricresce una cella sola e il prato umido pesa di più.
+        with patch.object(world.rng, "random", return_value=0.5), patch("azioni.CERCHI_ERBA", 0):
             world.regrow_grass()
         self.assertIs(world.tiles[wet_y][wet_x], Terrain.TALL_GRASS)
         self.assertIs(world.tiles[9][9], Terrain.SHORT_GRASS)
         self.assertIs(world.tiles[41][64], Terrain.BARREN)
 
-        world.tick = 30 * 8
-        self.assertEqual((world.season_of("nord"), world.days_until_season), ("Primavera", 15))
-        self.assertGreater(world.season_factor("nord"), 1)
+    def test_water_remains_liquid_when_winter_begins(self):
+        world = World(survival=True)
+        world.set_water(10, 64)
+        world.set_water(64, 10)
+        world.tick = SEASON_DAYS * TICKS_PER_DAY - 1
+        with patch.object(world.rng, "random", return_value=0.5):
+            world.step()
+
+        self.assertEqual(world.season, "Inverno")
+        self.assertIs(world.tiles[64][10], Terrain.WATER)
+        self.assertIs(world.tiles[10][64], Terrain.WATER)
+        self.assertIs(world.tiles[64][64], Terrain.WATER)
 
     def test_survival_epidemic_warns_one_day_before_affecting_only_the_target_region(self):
         world = World(survival=True)
@@ -667,7 +679,8 @@ class WorldTests(unittest.TestCase):
 class EventiDiviniTests(unittest.TestCase):
     @staticmethod
     def evento(world, nome, regione="centro", **args):
-        return esegui_comando_divino(world, {"tool": nome, "args": {"regione": regione, **args}})
+        posizione = {"regione": regione} if regione is not None else {}
+        return esegui_comando_divino(world, {"tool": nome, "args": {**posizione, **args}})
 
     def test_tornado_moves_kills_and_changes_each_terrain_on_its_path(self):
         world = World()
@@ -730,15 +743,15 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertNotIn((65, 64), world.fuoco_fine)
         self.assertIs(world.tiles[64][64], Terrain.BARREN)
 
-    def test_maximum_meteor_spans_15_tiles_with_a_circular_footprint(self):
+    def test_meteor_above_the_normal_diameter_uses_its_full_circular_footprint(self):
         world = World()
-        self.assertTrue(self.evento(world, "meteore", bersaglio="bordo_nord", diametro=15)["eseguita"])
+        self.assertTrue(self.evento(world, "meteore", bersaglio="bordo_nord", diametro=30)["eseguita"])
         world.step()
         self.assertFalse(world.meteore_in_volo)
         area = world.impatti_meteore
         left, right = min(x for x, _ in area), max(x for x, _ in area)
         top, bottom = min(y for _, y in area), max(y for _, y in area)
-        self.assertEqual((right - left + 1, bottom - top + 1), (15, 15))
+        self.assertEqual((right - left + 1, bottom - top + 1), (30, 30))
         self.assertTrue({(left, top), (left, bottom), (right, top), (right, bottom)}.isdisjoint(area))
         self.assertGreater(len({regione_di(x, y, world.width) for x, y in area}), 1)
 
@@ -776,23 +789,112 @@ class EventiDiviniTests(unittest.TestCase):
         world = World(survival=True)
         for x, y in world.wet_tiles:
             world.tiles[y][x] = Terrain.SHORT_GRASS
-        self.assertTrue(self.evento(world, "ghiaccio", porzione="nord", durata_giorni=1)["eseguita"])
+        self.assertTrue(self.evento(world, "ghiaccio", porzione="nord", durata_giorni=2)["eseguita"])
         self.assertIs(world.tiles[59][64], Terrain.ICE)
         self.assertIs(world.tiles[69][64], Terrain.WATER)
         self.assertTrue(celle_di_riva(world))
+        world.tick += TICKS_PER_DAY
         self.assertTrue(self.evento(world, "ghiaccio", durata_giorni=1)["eseguita"])
         self.assertFalse(celle_di_riva(world))
         self.assertFalse(prato_umido_attivo(world))
-        world.tick = TICKS_PER_DAY
+        world.tick += TICKS_PER_DAY
         aggiorna_eventi(world)
         self.assertTrue(celle_di_riva(world))
         self.assertEqual(prato_umido_attivo(world), world.wet_tiles)
+
+    def test_timed_ice_can_melt_in_winter(self):
+        world = World(survival=True)
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        world.set_water(10, 64)
+        self.assertTrue(self.evento(world, "ghiaccio", "ovest", x=10, y=64, durata_giorni=1)["eseguita"])
+        self.assertIs(world.tiles[64][10], Terrain.ICE)
+        world.tick += TICKS_PER_DAY
+        aggiorna_eventi(world)
+        self.assertIs(world.tiles[64][10], Terrain.WATER)
+        self.assertNotIn((10, 64), world.ghiaccio_fine)
+
+    def test_meteor_keeps_exact_center_and_rejects_an_impact_beyond_the_map(self):
+        world = World()
+        fuori = self.evento(world, "meteore", None, x=127, y=75, diametro=15)
+        self.assertFalse(fuori["eseguita"])
+        self.assertIn("supera il bordo", fuori["messaggio"])
+        self.assertIn("1 tile", fuori["messaggio"])
+        quasi = self.evento(world, "meteore", None, x=115, y=75, diametro=26)
+        self.assertFalse(quasi["eseguita"])
+        self.assertIn("25 tile", quasi["messaggio"])
+        self.assertFalse(world.meteore_in_volo)
+        self.assertFalse(world.cooldown_eventi_fine)
+
+        esito = self.evento(world, "meteore", None, x=115, y=75, diametro=25)
+        self.assertTrue(esito["eseguita"])
+        self.assertIn("(115, 75)", esito["messaggio"])
+        meteora, = world.meteore_in_volo
+        self.assertEqual(meteora.impatto.centro, (115.5, 75.5))
+        aggiorna_meteore(world, METEORA_VOLO_MS)
+        self.assertIs(world.tiles[75][115], Terrain.BARREN)
+        self.assertEqual(max(x for x, y in world.impatti_meteore), 127)
+
+    def test_meteor_size_limit_is_derived_from_the_map_before_allocating_its_footprint(self):
+        world = World()
+        with patch("azioni._offset_impatto_meteora") as offset:
+            esito = self.evento(world, "meteore", diametro=150)
+            self.assertFalse(esito["eseguita"])
+            self.assertIn(f"massimo sulla mappa è {world.width} tile", esito["messaggio"])
+            offset.assert_not_called()
+        self.assertFalse(world.meteore_in_volo)
+        self.assertFalse(world.cooldown_eventi_fine)
+
+        self.assertTrue(self.evento(world, "meteore", raggio=15)["eseguita"])
+        self.assertEqual(world.meteore_in_volo[0].impatto.diametro, 31)
+
+    def test_exact_coordinates_for_fire_tornado_ice_and_epidemic(self):
+        world = World()
+        self.assertTrue(self.evento(world, "fuoco", None, x=0, y=0, raggio=1)["eseguita"])
+        self.assertIs(world.tiles[0][0], Terrain.BARREN)
+        self.assertTrue(self.evento(world, "tornado", None, x=10, y=13, direzione="est",
+                                    larghezza=1)["eseguita"])
+        self.assertEqual(world.tratti_tornado[0].inizio, (10.5, 13.5))
+
+        world.tiles[90][80:82] = [Terrain.WATER, Terrain.WATER]
+        world.tiles[90][83] = Terrain.WATER
+        self.assertFalse(self.evento(world, "ghiaccio", None, x=82, y=90)["eseguita"])
+        self.assertTrue(self.evento(world, "ghiaccio", None, x=80, y=90)["eseguita"])
+        self.assertEqual(world.tiles[90][80:84], [Terrain.ICE, Terrain.ICE, Terrain.TALL_GRASS, Terrain.WATER])
+
+        nord = world.new_rabbit(100, 0)
+        sud = world.new_rabbit(64, 127)
+        world.rabbits = [nord, sud]
+        with patch.object(world.rng, "random", return_value=0.0):
+            self.assertTrue(self.evento(world, "epidemia", None, x=100, y=0)["eseguita"])
+        self.assertEqual(world.rabbits, [sud])
+
+    def test_cooldown_is_per_event_starts_on_acceptance_and_expires_after_one_day(self):
+        world = World()
+        self.assertTrue(self.evento(world, "meteore", None, x=115, y=75)["eseguita"])
+        self.assertFalse(world.impatti_meteore)
+        esito = self.evento(world, "meteore", "nord")
+        self.assertFalse(esito["eseguita"])
+        self.assertIn(f"Tick rimanenti: {TICKS_PER_DAY}", esito["messaggio"])
+        self.assertEqual(len(world.meteore_in_volo), 1)
+        self.assertTrue(self.evento(world, "fuoco", None, x=0, y=0, raggio=1)["eseguita"])
+        world.tick = TICKS_PER_DAY - 1
+        self.assertIn("Tick rimanenti: 1", self.evento(world, "meteore")["messaggio"])
+        world.tick += 1
+        self.assertTrue(self.evento(world, "meteore")["eseguita"])
+
+    def test_missing_or_invalid_coordinates_do_not_consume_cooldown(self):
+        world = World()
+        for args in ({}, {"x": 115}, {"x": 128, "y": 75}, {"x": -1, "y": 75}, {"x": True, "y": 75}):
+            with self.subTest(args=args):
+                self.assertFalse(self.evento(world, "meteore", None, **args)["eseguita"])
+        self.assertFalse(world.meteore_in_volo)
+        self.assertFalse(world.cooldown_eventi_fine)
 
     def test_event_limits_are_validated_before_modifying_the_map(self):
         world = World()
         for nome, args in (("tornado", {"direzione": "est", "larghezza": 8}),
                            ("fuoco", {"durata_tick": 9}), ("meteore", {"numero": 4}),
-                           ("meteore", {"diametro": 16}),
+                           ("meteore", {"diametro": 0}),
                            ("epidemia", {"ondate": 4}), ("ghiaccio", {"massimo_celle": 401})):
             with self.subTest(nome=nome):
                 self.assertFalse(self.evento(world, nome, **args)["eseguita"])
@@ -842,7 +944,9 @@ class EventiDiviniTests(unittest.TestCase):
 
         chiamata = {"tool": "meteore", "args": {"regione": "centro", "raggio": 4}}
         corpo = {"message": {"content": json.dumps({"azioni": [chiamata], "testo": ""})}}
-        for misura, atteso in (("15x15", 15), ("16 per 16", 16), ("10 × 12", None)):
+        casi = (("15x15", 15, True), ("30 per 30", 30, True),
+                ("150 × 150", 150, False), ("10 × 12", None, False))
+        for misura, atteso, eseguibile in casi:
             with self.subTest(misura=misura), patch(
                 "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
             ):
@@ -852,7 +956,19 @@ class EventiDiviniTests(unittest.TestCase):
                     self.assertIn("circolare", testo)
                 else:
                     self.assertEqual(azioni[0]["args"]["diametro"], atteso)
-                    self.assertEqual(esegui_comando_divino(World(), azioni[0])["eseguita"], atteso == 15)
+                    self.assertEqual(esegui_comando_divino(World(), azioni[0])["eseguita"], eseguibile)
+
+    def test_explicit_meteor_coordinates_survive_model_omissions(self):
+        from sistema_llm import interpreta_locale
+
+        forma = {"tool": "meteore", "args": {"regione": "centro", "diametro": 3}}
+        corpo = {"message": {"content": json.dumps({"azioni": [forma], "testo": ""})}}
+        for coordinate in ("115,75", "(115, 75)", "x=115, y=75", "colonna 115, riga 75"):
+            with self.subTest(coordinate=coordinate), patch(
+                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
+            ):
+                (azione,), _ = interpreta_locale(f"Meteora con centro a {coordinate}")
+                self.assertEqual(azione["args"], {"diametro": 3, "x": 115, "y": 75})
 
 
 if __name__ == "__main__":

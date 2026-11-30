@@ -14,11 +14,8 @@ DISPERSAL_MIN_FOOD = 40     # sotto questo cibo il giovane torna a cercare erba
 DISPERSAL_REACH = 30        # celle che un giovane percorre in 3 giorni (2 a passo)
 BURROW_SEARCH = 40          # d'inverno un coniglio cerca una tana libera entro 40 passi
 BURROW_HUNGER = 50          # d'inverno va nella tana chi ha meno di 50 di cibo
-# nella sfida i conigli seguono tre spinte: scappare dall'inverno, mangiare, girare
-WINTER_ESCAPE_DAYS = 3      # si scappa anche quando l'inverno arriva entro 3 giorni
-HUNGRY_FOOD = 90            # sotto 90 di cibo si va verso l'erba più vicina; sopra si gira o si scappa
+HUNGRY_FOOD = 90            # sotto 90 di cibo si va verso l'erba più vicina; sopra si gira
 WANDER_TURN = 0.2           # chi gira cambia direzione con probabilità 20% a passo
-SEASON_PREFERENCE = {"Primavera": 3, "Estate": 2, "Autunno": 1, None: 1, "Inverno": 0}
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
 ILLNESS_RISK = 2
 OLD_AGE_DAY = 16
@@ -64,15 +61,8 @@ GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inv
 WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
 SEASON_DAYS = 15
 SEASONS = ("Autunno", "Inverno", "Primavera", "Estate")
-SEASON_GROWTH = (1.0, 0.2, 2.0, 0.6)
-# nella sfida ogni regione esterna ha la sua stagione; ogni 15 giorni le stagioni
-# ruotano in senso orario (nord -> est -> sud -> ovest). Il centro non ha stagione.
-# stagione iniziale di ogni regione (indice in SEASONS): così ogni stagione si sposta
-# in senso orario e in ogni regione le stagioni si susseguono nell'ordine giusto
-SEASON_START = {"nord": 0, "est": 3, "sud": 2, "ovest": 1}   # Autunno, Estate, Primavera, Inverno
-SEASON_REGIONS = tuple(SEASON_START)
-WINTER_START_DAY = 2
-SPRING_START_DAY = WINTER_START_DAY + SEASON_DAYS
+SEASON_GROWTH = (1.0, 0.2, 2.0, 1.75)
+EPIDEMIC_FIRST_DAY = 7      # giorno del mondo, contando da zero
 EPIDEMIC_INTERVAL = 20
 METEORA_VOLO_MS = 900
 HUNGER_PER_TICK = 5
@@ -172,8 +162,7 @@ class ImpattoMeteora:
 
     @property
     def centro(self) -> tuple[float, float]:
-        offset = 0.5 if self.diametro % 2 else 1.0
-        return self.x + offset, self.y + offset
+        return self.x + 0.5, self.y + 0.5
 
 
 @dataclass
@@ -217,6 +206,7 @@ class World:
     impatti_meteore: set[tuple[int, int]] = field(init=False, default_factory=set)
     meteore_in_volo: list[MeteoraInVolo] = field(init=False, default_factory=list)
     centri_meteore: deque[ImpattoMeteora] = field(init=False, default_factory=lambda: deque(maxlen=32))
+    cooldown_eventi_fine: dict[str, int] = field(init=False, default_factory=dict)
     ondate_epidemia: list[tuple[int, str, str, bool]] = field(init=False, default_factory=list)
     ultima_ondata: tuple[int, str, int] | None = field(init=False, default=None)
     last_restore_day: int | None = field(init=False, default=None)
@@ -288,37 +278,29 @@ class World:
         return self.tick // TICKS_PER_DAY
 
     @property
-    def season_day(self) -> int:
-        return self.day + SEASON_DAYS - WINTER_START_DAY
+    def epidemic_day(self) -> int:
+        return (self.day - EPIDEMIC_FIRST_DAY) % EPIDEMIC_INTERVAL
 
     @property
-    def season_rotation(self) -> int:
-        """Quante volte le stagioni hanno ruotato (una ogni SEASON_DAYS giorni)."""
-        return self.day // SEASON_DAYS
+    def season_index(self) -> int:
+        return self.day // SEASON_DAYS % len(SEASONS)
 
     @property
     def days_until_season(self) -> int:
-        """Giorni alla prossima rotazione delle stagioni."""
+        """Giorni al prossimo cambio di stagione."""
         return SEASON_DAYS - self.day % SEASON_DAYS
 
-    def season_of(self, region: str, rotation: int | None = None) -> str | None:
-        """La stagione di una regione (None al centro e fuori dalla sfida)."""
-        if not self.survival or region not in SEASON_REGIONS:
-            return None
-        rotation = self.season_rotation if rotation is None else rotation
-        return SEASONS[(SEASON_START[region] + rotation) % len(SEASONS)]
+    @property
+    def season(self) -> str | None:
+        return SEASONS[self.season_index] if self.survival else None
 
-    def next_season_of(self, region: str) -> str | None:
-        return self.season_of(region, self.season_rotation + 1)
+    @property
+    def next_season(self) -> str | None:
+        return SEASONS[(self.season_index + 1) % len(SEASONS)] if self.survival else None
 
-    def season_factor(self, region: str) -> float:
-        """Il fattore di ricrescita dell'erba della stagione della regione."""
-        season = self.season_of(region)
-        return 1.0 if season is None else SEASON_GROWTH[SEASONS.index(season)]
-
-    def winter_at(self, x: int, y: int) -> bool:
-        from azioni import regione_di
-        return self.season_of(regione_di(x, y, self.width)) == "Inverno"
+    @property
+    def season_factor(self) -> float:
+        return SEASON_GROWTH[self.season_index] if self.survival else 1.0
 
     @property
     def daylight(self) -> bool:
@@ -343,16 +325,17 @@ class World:
         terrain = self.tiles[y][x]
         if terrain is Terrain.MOUNTAIN:
             return False
+        cella = (x, y)
         created = terrain is not Terrain.WATER
         if created:
             self.tiles[y][x] = Terrain.WATER
             self.terrain_version += 1
-        self.ghiaccio_fine.pop((x, y), None)
-        self.acqua_iniziale_alterata.discard((x, y))
-        self.fuoco_fine.pop((x, y), None)
+        self.ghiaccio_fine.pop(cella, None)
+        self.fuoco_fine.pop(cella, None)
+        self.acqua_iniziale_alterata.discard(cella)
         survivors = []
         for rabbit in self.rabbits:
-            if rabbit.position == (x, y):
+            if rabbit.position == cella:
                 self.record_death(rabbit, DeathCause.DROWNING)
             else:
                 survivors.append(rabbit)
@@ -377,7 +360,7 @@ class World:
     def update_survival_events(self):
         from azioni import catastrofe, regione_di
 
-        epidemic_day = self.season_day % EPIDEMIC_INTERVAL
+        epidemic_day = self.epidemic_day
         if epidemic_day == EPIDEMIC_INTERVAL - 1 and self.rabbits:
             regions = Counter(regione_di(*rabbit.position, self.width) for rabbit in self.rabbits)
             self.epidemic_region = max(regions, key=regions.get)
@@ -440,9 +423,8 @@ class World:
     def daytime_actions(self, active: list[Rabbit], occupied: set[tuple[int, int]]):
         self.rng.shuffle(active)
         blocked = []
-        burrows = self.survival and bool(self.tane)
+        winter_burrows = self.season == "Inverno" and bool(self.tane)
         for rabbit in active:
-            winter_burrows = burrows and self.winter_at(rabbit.x, rabbit.y)
             if winter_burrows and rabbit.position in self.tane:
                 continue   # d'inverno chi è nella tana ci resta fino alla primavera
             if rabbit.position in self.carote:   # una carota si mangia prima dell'erba
@@ -474,25 +456,18 @@ class World:
                 if not self.try_move(rabbit, occupied, direction, step):
                     blocked.append((rabbit, direction, step))
                 continue
-            # spinta 1: scappare dall'inverno, solo da sazi (chi ha fame mangia o va in tana)
-            if self.survival and rabbit.food >= HUNGRY_FOOD and self.winter_coming(rabbit.x, rabbit.y):
-                direction = self.escape_direction(rabbit)
-                if direction is not None:
-                    if not self.try_move(rabbit, occupied, direction, 2):
-                        blocked.append((rabbit, direction, 2))
-                    continue
             direction = self.dispersal_direction(rabbit, age)
             if direction is not None:
                 if not self.try_move(rabbit, occupied, direction, 2):
                     blocked.append((rabbit, direction, 2))
                 continue
-            if self.survival and rabbit.food >= HUNGRY_FOOD:   # spinta 3: sazio, gira
+            if self.survival and rabbit.food >= HUNGRY_FOOD:
                 if rabbit.wander is None or self.rng.random() < WANDER_TURN:
                     rabbit.wander = self.rng.randrange(len(DIRECTIONS))
                 if not self.try_move(rabbit, occupied, rabbit.wander, 1):
                     rabbit.wander = None   # bloccato: al prossimo passo un'altra direzione
                 continue
-            target = self.direction_toward_grass(rabbit, occupied)   # spinta 2: mangiare
+            target = self.direction_toward_grass(rabbit, occupied)
             if target is None:
                 direction = self.rng.randrange(len(DIRECTIONS))
             else:
@@ -503,41 +478,6 @@ class World:
 
         for rabbit, direction, distance in blocked:
             self.try_move(rabbit, occupied, direction, distance)
-
-    def winter_coming(self, x: int, y: int) -> bool:
-        """True se nella regione della cella è inverno o arriva entro WINTER_ESCAPE_DAYS giorni."""
-        from azioni import regione_di
-
-        region = regione_di(x, y, self.width)
-        return self.season_of(region) == "Inverno" or (
-            self.next_season_of(region) == "Inverno" and self.days_until_season <= WINTER_ESCAPE_DAYS)
-
-    def escape_direction(self, rabbit: Rabbit) -> int | None:
-        """La direzione verso il centro della regione con la stagione migliore
-        (primavera, estate, autunno o centro, inverno; una regione dove l'inverno
-        arriva entro WINTER_ESCAPE_DAYS giorni vale come inverno). A parità, la
-        regione più vicina. Si va lungo l'asse con più distanza. None se nessuna
-        regione è migliore di quella del coniglio."""
-        from azioni import celle_per_regione, regione_di
-
-        def score(region: str) -> int:
-            if self.season_of(region) == "Inverno" or (
-                    self.next_season_of(region) == "Inverno" and self.days_until_season <= WINTER_ESCAPE_DAYS):
-                return 0
-            return SEASON_PREFERENCE[self.season_of(region)]
-
-        here = regione_di(rabbit.x, rabbit.y, self.width)
-        centres = {}
-        for region, cells in celle_per_regione(self.width).items():
-            centres[region] = (sum(x for x, _ in cells) / len(cells), sum(y for _, y in cells) / len(cells))
-        best = max((r for r in centres if r != here),
-                   key=lambda r: (score(r), -abs(centres[r][0] - rabbit.x) - abs(centres[r][1] - rabbit.y)))
-        if score(best) <= score(here):
-            return None
-        dx, dy = centres[best][0] - rabbit.x, centres[best][1] - rabbit.y
-        if abs(dx) >= abs(dy):
-            return 1 if dx > 0 else 3   # est o ovest
-        return 2 if dy > 0 else 0       # sud o nord
 
     def direction_toward_burrow(self, rabbit: Rabbit,
                                 occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
@@ -574,7 +514,7 @@ class World:
         """
         if not self.survival or not MATURE_AGE <= age < END_OF_LONG_MOVES:
             return None
-        if self.winter_at(rabbit.x, rabbit.y):   # d'inverno i giovani restano: fuori non c'è erba
+        if self.season == "Inverno":
             return None
         if rabbit.dispersal is None:
             leaves = self.rng.random() < DISPERSAL_CHANCE

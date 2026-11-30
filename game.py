@@ -371,14 +371,15 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
-        previous_result = self.world.challenge_won
         previous_season = self.world.season
         self.world.step()
         if self.world.season != previous_season:
             self.season_banner_ms = SEASON_BANNER_MS
         if aiutante.e_il_turno(self.world) and not self.world.finished:
             self.turno_aiutante()
-        if self.world.finished or self.world.challenge_won != previous_result:
+        # all'arrivo della primavera l'esito della sfida si vede nella barra
+        # laterale, ma il gioco non si mette più in pausa: si ferma solo all'estinzione
+        if self.world.finished:
             self.paused = True
             self.elapsed_ms = 0
 

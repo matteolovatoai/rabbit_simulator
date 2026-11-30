@@ -298,6 +298,43 @@ class WorldTests(unittest.TestCase):
         self.assertFalse(in_letargo(world, parent))
         self.assertEqual(consumo_fame(world, parent), 5)
 
+    def test_springs_are_single_cells_far_apart_inside_the_region(self):
+        from azioni import DISTANZA_SORGENTI, NUMERO_SORGENTI, celle_di, esegui
+        from strumenti import STRUMENTI_AIUTANTE
+        world = World()
+        esito = esegui(world, {"tool": "crea_acqua", "args": {"forma": "sorgenti", "regione": "est"}},
+                       STRUMENTI_AIUTANTE)
+        self.assertTrue(esito["eseguita"])
+        acqua = [(x, y) for y in range(world.height) for x in range(world.width)
+                 if world.tiles[y][x] is Terrain.WATER]
+        self.assertEqual(len(acqua), NUMERO_SORGENTI)
+        self.assertTrue(set(acqua) <= set(celle_di("est", world.width)))
+        for i, (x, y) in enumerate(acqua):
+            for a, b in acqua[i + 1:]:
+                self.assertGreaterEqual(max(abs(x - a), abs(y - b)), DISTANZA_SORGENTI)
+
+    def test_fertilizer_regrows_grass_only_in_its_region_while_active(self):
+        from azioni import celle_di, esegui, ricrescita_concime
+        from strumenti import STRUMENTI_AIUTANTE
+        world = World()
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        esegui(world, {"tool": "concime", "args": {"regione": "sud"}}, STRUMENTI_AIUTANTE)
+        self.assertGreater(ricrescita_concime(world), 0)
+        sud = set(celle_di("sud", world.width))
+        alte = {(x, y) for y in range(world.height) for x in range(world.width)
+                if world.tiles[y][x] is Terrain.TALL_GRASS}
+        self.assertTrue(alte <= sud)
+        world.tick = world.concime_fine["sud"] + 1
+        self.assertEqual(ricrescita_concime(world), 0)
+
+    def test_river_has_fords_without_water(self):
+        from azioni import GUADO_OGNI, esegui
+        world = World()
+        esegui(world, {"tool": "crea_acqua", "args": {"forma": "fiume", "regione": "nord"}})
+        colonne_asciutte = [x for x in range(world.width)
+                            if all(world.tiles[y][x] is not Terrain.WATER for y in range(world.height))]
+        self.assertGreaterEqual(len(colonne_asciutte), world.width // GUADO_OGNI)
+
     def test_grass_regrows_fast_only_near_water(self):
         from azioni import RAGGIO_RIVA, celle_di_riva, ricrescita_riva
         world = World()

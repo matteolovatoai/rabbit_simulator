@@ -128,6 +128,10 @@ RAGGIO_LAGO = 10
 SPOSTAMENTO_MASSIMO_FIUME = 8   # di quante celle il fiume può allontanarsi dal suo asse
 
 
+GUADO_OGNI = 16
+LARGHEZZA_GUADO = 3
+
+
 def _celle_fiume(world, regione):
     """Una striscia larga 5 celle che attraversa la regione da un bordo all'altro.
 
@@ -135,6 +139,8 @@ def _celle_fiume(world, regione):
     metà della fascia. Centro e tutto: verticale, nel mezzo della mappa. A ogni
     passo l'asse si sposta a caso di una cella (seed della partita), restando
     entro 8 celle dal punto di partenza. Si tengono solo le celle della regione.
+    Ogni GUADO_OGNI celle lungo il fiume c'è un guado largo LARGHEZZA_GUADO:
+    lì non c'è acqua e i conigli attraversano.
     """
     lato = world.width
     fascia = lato // 3
@@ -146,7 +152,8 @@ def _celle_fiume(world, regione):
     meta = LARGHEZZA_FIUME // 2
     asse, celle = partenza, []
     for t in range(lato):
-        for d in range(-meta, meta + 1):
+        guado = t % GUADO_OGNI >= GUADO_OGNI - LARGHEZZA_GUADO
+        for d in ([] if guado else range(-meta, meta + 1)):
             x, y = (asse + d, t) if verticale else (t, asse + d)
             if 0 <= x < lato and 0 <= y < lato and (ammesse is None or (x, y) in ammesse):
                 celle.append((x, y))
@@ -178,10 +185,31 @@ def _celle_lago(world, regione):
             if dx * dx + dy * dy <= r * r]
 
 
+NUMERO_SORGENTI = 6
+DISTANZA_SORGENTI = 15   # distanza minima fra due sorgenti (in celle, anche in diagonale)
+
+
+def _celle_sorgenti(world, regione):
+    """NUMERO_SORGENTI celle d'acqua singole, in punti a caso della regione,
+    distanti almeno DISTANZA_SORGENTI fra loro: ognuna fa crescere l'erba
+    intorno (ricrescita_riva) senza tagliare la strada ai conigli."""
+    candidate = [(x, y) for x, y in celle_di(regione, world.width)
+                 if world.tiles[y][x] is not Terrain.WATER]
+    world.rng.shuffle(candidate)
+    scelte = []
+    for x, y in candidate:
+        if all(max(abs(x - a), abs(y - b)) >= DISTANZA_SORGENTI for a, b in scelte):
+            scelte.append((x, y))
+            if len(scelte) == NUMERO_SORGENTI:
+                break
+    return scelte
+
+
 def crea_acqua(world, forma, regione):
-    """Un fiume o un lago nella regione. I conigli sulle celle che diventano
-    acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
-    celle = _celle_fiume(world, regione) if forma == "fiume" else _celle_lago(world, regione)
+    """Un fiume, un lago o delle sorgenti nella regione. I conigli sulle celle
+    che diventano acqua annegano (World.set_water, PROGETTO.md sezione 3)."""
+    celle = {"fiume": _celle_fiume, "lago": _celle_lago,
+             "sorgenti": _celle_sorgenti}[forma](world, regione)
     annegati_prima = world.deaths[DeathCause.DROWNING]
     nuove = 0
     for x, y in celle:
@@ -208,6 +236,39 @@ def letargo(world, regione):
     return {"messaggio": f"letargo per {WEATHER_DAYS} giorni ({regione}): {n} conigli nelle tane"}
 
 
+PROBABILITA_CONCIME = 0.05   # al giorno, per stagione e meteo, su tutta l'erba bassa della regione
+
+
+def concime(world, regione):
+    """Per WEATHER_DAYS giorni (5) l'erba bassa della regione ricresce anche
+    lontano dall'acqua: all'alba ogni cella torna alta con probabilità 5%
+    (per stagione e meteo, ricrescita_concime). Un nuovo comando fa ripartire
+    i 5 giorni."""
+    ultimo_passo = world.tick + WEATHER_DAYS * TICKS_PER_DAY
+    if not hasattr(world, "concime_fine"):   # regione -> ultimo passo del concime
+        world.concime_fine = {}
+    for r in REGIONI:
+        if regione in ("tutto", r):
+            world.concime_fine[r] = ultimo_passo
+    return {"messaggio": f"concime per {WEATHER_DAYS} giorni ({regione})"}
+
+
+def ricrescita_concime(world):
+    """All'alba, nelle regioni concimate, ogni cella di erba bassa torna alta
+    con probabilità PROBABILITA_CONCIME per stagione e meteo. Restituisce quante."""
+    attive = [r for r, fine in getattr(world, "concime_fine", {}).items() if world.tick <= fine]
+    n = 0
+    for r in attive:
+        p = PROBABILITA_CONCIME * world.grass_season_factor * GRASS_WEATHER_MULTIPLIER[world.meteo[r]]
+        for x, y in celle_di(r, world.width):
+            if world.tiles[y][x] is Terrain.SHORT_GRASS and world.rng.random() < p:
+                world.tiles[y][x] = Terrain.TALL_GRASS
+                n += 1
+    if n:
+        world.terrain_version += 1
+    return n
+
+
 def in_letargo(world, rabbit):
     """True se il coniglio è in una regione in letargo in questo passo."""
     fine = getattr(world, "letargo_fine", {}).get(regione_di(rabbit.x, rabbit.y, world.width))
@@ -215,7 +276,8 @@ def in_letargo(world, rabbit):
 
 
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
-          "catastrofe": catastrofe, "crea_acqua": crea_acqua, "letargo": letargo}
+          "catastrofe": catastrofe, "crea_acqua": crea_acqua, "letargo": letargo,
+          "concime": concime}
 
 
 def esegui(world: World, chiamata, strumenti=STRUMENTI):
@@ -280,7 +342,7 @@ def ricrescita_del_giorno(world):
     if scelte:
         world.terrain_version += 1
     sparsa = ricrescita_sparsa(world) if getattr(world, "survival", False) else 0
-    return len(scelte) + ricrescita_riva(world) + sparsa
+    return len(scelte) + ricrescita_riva(world) + ricrescita_concime(world) + sparsa
 
 
 RAGGIO_RIVA = 3        # celle di distanza dall'acqua (anche in diagonale)

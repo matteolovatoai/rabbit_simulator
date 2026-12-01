@@ -22,7 +22,7 @@ Due funzioni servono al game loop, non agli strumenti:
 Se world.py le usa, deve importarle dentro il metodo (import locale),
 perché azioni.py importa già world.py.
 """
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
@@ -826,6 +826,76 @@ def valida_cella_portale(world, cella):
         raise ValueError("Scegli una cella percorribile senza portali.")
 
 
+RAGGIO_PORTALE = 5   # l'aiutante guarda un quadrato di 11 x 11 celle attorno a ogni varco
+
+
+def _celle_portale(world, regione):
+    """Le celle della regione dove si può aprire un varco."""
+    return [c for c in celle_di(regione, world.width)
+            if c not in world.portali and world.is_free(*c, frozenset())]
+
+
+def portale(world, da, a):
+    """Il portale dell'aiutante: due varchi collegati (collega_portali), come
+    quelli che il giocatore posa con due clic. L'ingresso va nella cella libera
+    della regione `da` con più conigli attorno (entro RAGGIO_PORTALE), l'uscita
+    nella cella libera della regione `a` con più erba alta attorno. Chi passa
+    sull'ingresso esce nell'altra regione (World.sposta_coniglio) e viceversa;
+    all'apertura i conigli attorno all'ingresso passano subito (_attraversano).
+    Serve a dividere una colonia ammassata. I portali restano per sempre."""
+    r, lato = RAGGIO_PORTALE, world.width
+    conigli = [c for c in world.rabbits if regione_di(c.x, c.y, lato) == da]
+    ingressi, uscite = _celle_portale(world, da), _celle_portale(world, a)
+    if not conigli or not ingressi or not uscite:
+        return {"messaggio": f"nessun posto per un portale ({da} → {a})"}
+    vicini = Counter()
+    for c in conigli:
+        for y in range(c.y - r, c.y + r + 1):
+            for x in range(c.x - r, c.x + r + 1):
+                vicini[(x, y)] += 1
+    # somme prefisse dell'erba alta: quanta erba c'è in un quadrato in tempo costante
+    somme = [[0] * (lato + 1) for _ in range(lato + 1)]
+    for y in range(lato):
+        for x in range(lato):
+            somme[y + 1][x + 1] = (somme[y][x + 1] + somme[y + 1][x] - somme[y][x]
+                                   + (world.tiles[y][x] is Terrain.TALL_GRASS))
+
+    def erba(x, y):
+        x0, y0, x1, y1 = max(0, x - r), max(0, y - r), min(lato, x + r + 1), min(lato, y + r + 1)
+        return somme[y1][x1] - somme[y0][x1] - somme[y1][x0] + somme[y0][x0]
+
+    ingresso = max(ingressi, key=lambda c: (vicini[c], -c[1], -c[0]))
+    uscita = max(uscite, key=lambda c: (erba(*c), -c[1], -c[0]))
+    collega_portali(world, ingresso, uscita)
+    world.terrain_version += 1
+    spostati = _attraversano(world, ingresso, uscita)
+    return {"messaggio": f"portale {da} {ingresso} → {a} {uscita}: {spostati} conigli passano subito, "
+                         f"{erba(*uscita)} celle d'erba vicino all'uscita"}
+
+
+def _attraversano(world, ingresso, uscita):
+    """All'apertura i conigli entro RAGGIO_PORTALE dall'ingresso passano subito
+    dall'altra parte: escono sulle celle libere più vicine all'uscita."""
+    r = RAGGIO_PORTALE
+    vicini = [c for c in world.rabbits
+              if abs(c.x - ingresso[0]) <= r and abs(c.y - ingresso[1]) <= r]
+    occupate = {c.position for c in world.rabbits}
+    coda, viste, libere = deque([uscita]), {uscita}, []
+    while coda and len(libere) < len(vicini):
+        cella = coda.popleft()
+        if cella not in occupate and cella not in world.portali:
+            libere.append(cella)
+        for v in _vicini(cella):
+            if v not in viste and world.is_free(*v, frozenset()):
+                viste.add(v)
+                coda.append(v)
+    for coniglio, cella in zip(vicini, libere):
+        occupate.discard(coniglio.position)
+        coniglio.x, coniglio.y = cella
+        occupate.add(cella)
+    return min(len(vicini), len(libere))
+
+
 def _applica_nuovo_evento(world, nome, p, effetti_grafici=None):
     centro, area = _area_nuovo_evento(world, nome, p)
     if nome == "distruggi_carote":
@@ -1109,7 +1179,7 @@ def aggiorna_eventi(world):
 
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
           "catastrofe": catastrofe, "crea_acqua": crea_acqua, "letargo": letargo,
-          "concime": concime, "scava_tane": scava_tane}
+          "concime": concime, "scava_tane": scava_tane, "portale": portale}
 
 
 def esegui(world: World, chiamata, strumenti=STRUMENTI):
@@ -1118,6 +1188,8 @@ def esegui(world: World, chiamata, strumenti=STRUMENTI):
     chiamata = normalizza(chiamata)
     motivo = valida(chiamata, strumenti)
     nome = chiamata["tool"]
+    if motivo is None and nome == "portale" and chiamata["args"]["da"] == chiamata["args"]["a"]:
+        motivo = "Il portale collega due regioni diverse."
     if motivo is None and world.survival:
         if world.finished:
             motivo = "La colonia è estinta. Premi F5 per ricominciare."

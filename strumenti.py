@@ -29,6 +29,8 @@ STRUMENTI_AIUTANTE = {
     "letargo": {"regione": REGIONI_AIUTANTE},
     "concime": {"regione": REGIONI_AIUTANTE},
     "scava_tane": {"regione": REGIONI_AIUTANTE},
+    # due varchi collegati: dove i conigli di `da` sono più fitti e sull'erba di `a`
+    "portale": {"da": REGIONI_AIUTANTE, "a": REGIONI_AIUTANTE},
 }
 
 STRUMENTI_PARTITA = {

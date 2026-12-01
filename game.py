@@ -24,6 +24,7 @@ CELL = 7
 RABBIT_SIZE = (16, 24)
 CARROT_SIZE = (12, 12)
 BURROW_SIZE = (9 * CELL, 9 * CELL)   # una tana copre un cerchio di 9 celle
+PORTAL_CELLS = 5   # altezza dello sprite del portale, in celle
 ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
@@ -918,6 +919,8 @@ class View:
             burrow.subsurface(burrow.get_bounding_rect(min_alpha=16)), BURROW_SIZE
         )
         self.burrow_sprites: dict[tuple[int, int], pygame.Surface] = {}
+        self.portal_sprite = pygame.image.load(ASSETS / "portale.png").convert_alpha()
+        self.portal_sprites: dict[int, pygame.Surface] = {}   # altezza in pixel -> sprite scalata
         old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
         self.old_rabbit_sprite = pygame.transform.smoothscale(
             old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
@@ -1320,11 +1323,19 @@ class View:
             x, y = cella
             return tuple(map(round, game.camera.map_to_screen((x + 0.5) * CELL, (y + 0.5) * CELL)))
 
+        # lo sprite del varco è alto PORTAL_CELLS celle; l'anello colorato dice quali due varchi sono collegati
+        altezza = max(6, round(PORTAL_CELLS * lato))
+        sprite = self.portal_sprites.get(altezza)
+        if sprite is None:
+            larghezza = round(self.portal_sprite.get_width() * altezza / self.portal_sprite.get_height())
+            sprite = pygame.transform.smoothscale(self.portal_sprite, (larghezza, altezza))
+            self.portal_sprites[altezza] = sprite
         coppie = ((a, b) for a, b in game.world.portali.items() if a < b)
         colori = ("#63ecff", "#ffae6f", "#e7a6ff", "#9cf597")
         for i, coppia in enumerate(coppie):
             for cella in coppia:
                 pygame.draw.circle(self.screen, colori[i % len(colori)], centro(cella), lato, 2)
+                self.screen.blit(sprite, sprite.get_rect(center=centro(cella)))
         if game.primo_portale is not None:
             pygame.draw.circle(self.screen, "#ffffff", centro(game.primo_portale), lato, 2)
         self.screen.set_clip(None)

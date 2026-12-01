@@ -29,6 +29,7 @@ Si misurano con valuta_aiutante.py (metrica nel registro, decisa prima).
     python aiutante.py          # stato del mondo al giorno 10 e scelta delle regole
 """
 import json
+import re
 import time
 from pathlib import Path
 from random import Random
@@ -127,39 +128,62 @@ PORTALE_QUOTA = 0.6   # e se la regione più popolata ne ha più del 60%
 
 
 def regole(world, memoria=None):
+    """L'aiutante a regole. Il motivo della scelta, in una frase, resta in
+    regole.motivo: serve al racconto dell'LLM."""
+    chiamate, regole.motivo = _regole(world)
+    return chiamate
+
+
+regole.motivo = ""
+
+
+def _regole(world):
     s = stato(world)
     abitate = [r for r in REGIONI_AIUTANTE if s[r]["conigli"]]
     if not abitate:
-        return []
+        return [], "non ci sono più conigli"
     brutto = [r for r in abitate if s[r]["meteo"] in ("inverno", "siccita")]
     if brutto:
         r = max(brutto, key=lambda r: s[r]["conigli"])
-        return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": r}}]
+        return ([{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": r}}],
+                f"a {r} c'è {s[r]['meteo']} e ci vivono {s[r]['conigli']} conigli: col meteo normale "
+                "l'erba torna a crescere")
     piu_popolata = max(abitate, key=lambda r: s[r]["conigli"])
     if s[piu_popolata]["acqua_pct"] == 0:   # prima di tutto da mangiare dove c'è la colonia
-        return [{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": piu_popolata}}]
+        return ([{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": piu_popolata}}],
+                f"la colonia vive soprattutto a {piu_popolata}, dove non c'è acqua: vicino all'acqua "
+                "l'erba ricresce in fretta")
     inverno = abitate if world.season == "Inverno" else []
     inverno_vicino = abitate if world.next_season == "Inverno" and world.days_until_season <= 5 else inverno
     senza_posto = [r for r in inverno_vicino if s[r]["conigli"] > s[r]["posti_tana"]]
     if senza_posto:
         r = max(senza_posto, key=lambda r: s[r]["conigli"] - s[r]["posti_tana"])
-        return [{"tool": "scava_tane", "args": {"regione": r}}]
+        quando = "è inverno" if inverno else f"fra {world.days_until_season} giorni arriva l'inverno"
+        return ([{"tool": "scava_tane", "args": {"regione": r}}],
+                f"{quando} e a {r} ci sono più conigli ({s[r]['conigli']}) che posti in tana "
+                f"({s[r]['posti_tana']}): in tana non si consuma cibo")
     senza_letargo = [r for r in inverno if not s[r]["giorni_letargo"]]
     if senza_letargo:
         r = max(senza_letargo, key=lambda r: s[r]["conigli"])
-        return [{"tool": "letargo", "args": {"regione": r}}]
+        return ([{"tool": "letargo", "args": {"regione": r}}],
+                f"è inverno e l'erba non ricresce: in letargo i conigli di {r} consumano meno cibo")
     totale = sum(s[r]["conigli"] for r in abitate)
     if totale >= PORTALE_MINIMO and s[piu_popolata]["conigli"] > PORTALE_QUOTA * totale:
         # colonia ammassata: un portale (uno nuovo a ogni turno) verso la regione più verde
         a = max((r for r in REGIONI_AIUTANTE if r != piu_popolata),
                 key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
-        return [{"tool": "portale", "args": {"da": piu_popolata, "a": a}}]
+        return ([{"tool": "portale", "args": {"da": piu_popolata, "a": a}}],
+                f"più di metà dei conigli è ammassata a {piu_popolata}: il portale ne porta una parte "
+                f"a {a}, dove c'è più erba")
     senza_acqua = [r for r in abitate if s[r]["acqua_pct"] == 0]
     if senza_acqua:
         r = max(senza_acqua, key=lambda r: s[r]["conigli"])
-        return [{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": r}}]
+        return ([{"tool": "crea_acqua", "args": {"forma": "fiume", "regione": r}}],
+                f"a {r} vivono {s[r]['conigli']} conigli ma non c'è acqua")
     r = max(abitate, key=lambda r: s[r]["conigli"])
-    return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": r}}]
+    return ([{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": r}}],
+            f"le regioni abitate hanno già acqua: la pioggia raddoppia la ricrescita a {r}, "
+            "la regione con più conigli")
 
 
 # ---------------------------------------------------------------- i riflessi
@@ -212,19 +236,31 @@ def regione_colpita(world, chiamata, area=None):
 
 def riflesso(world, chiamata, regione):
     """La contromossa immediata a un attacco nella regione: [chiamata] o []."""
-    mossa = RIFLESSI.get(tipo_di_attacco(chiamata))
+    tipo = tipo_di_attacco(chiamata)
+    mossa = RIFLESSI.get(tipo)
+    riflesso.motivo = ""
     if mossa is None or regione is None or not world.rabbits:
         return []
-    if mossa in ("pioggia", "normale"):
-        return [{"tool": "cambia_meteo", "args": {"evento": mossa, "regione": regione}}]
+    if mossa == "pioggia":
+        riflesso.motivo = f"dopo {tipo} a {regione} la pioggia fa ricrescere l'erba il doppio"
+        return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": regione}}]
+    if mossa == "normale":
+        riflesso.motivo = f"il meteo normale toglie subito {tipo} a {regione}"
+        return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": regione}}]
     if mossa == "concime":
+        riflesso.motivo = f"dopo {tipo} a {regione} il concime fa tornare l'erba"
         return [{"tool": "concime", "args": {"regione": regione}}]
     if mossa == "tane":
+        riflesso.motivo = f"il terremoto ha fatto crollare le tane a {regione}: ne scavo di nuove"
         return [{"tool": "scava_tane", "args": {"regione": regione}}]
     s = stato(world)   # fuga: verso la regione più verde, meglio se con acqua
     altre = [r for r in REGIONI_AIUTANTE if r != regione]
     a = max(altre, key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
+    riflesso.motivo = f"dopo {tipo} a {regione} un portale porta i conigli a {a}, dove c'è più erba"
     return [{"tool": "portale", "args": {"da": regione, "a": a}}]
+
+
+riflesso.motivo = ""
 
 
 DESCRIZIONI = {
@@ -349,6 +385,95 @@ def chiama_locale(messaggi, strumenti, modello=None, timeout=120):
                 "arguments": json.dumps(tc["function"].get("arguments") or {}, ensure_ascii=False)}}
             for tc in messaggio["tool_calls"]]
     return out
+
+
+# ---------------------------------------------------------------- la cronaca
+CRONACA = """Sei l'aiutante dei conigli in un gioco: un giocatore cerca di sterminarli e tu \
+li proteggi. Ogni 5 giorni racconti al giocatore cosa è successo. Le azioni le hai già \
+scelte e fatte: non cambiarle e non proporne altre. Scrivi da 3 a 4 frasi in italiano, \
+in prima persona, rivolgendoti al giocatore con il tu e con un tono vivace: i suoi \
+attacchi, come hai risposto e perché, e come sta la colonia. Nomina ogni tua azione con \
+la sua regione. Usa solo i fatti che ti do: non aggiungere effetti, numeri o azioni che \
+non ci sono. Niente elenchi, niente titoli, niente virgolette, niente emoji."""
+MAX_FRASI = 4   # il codice taglia la cronaca: il modello piccolo spesso ne scrive di più
+
+
+def prime_frasi(testo, n):
+    """Le prime n frasi del testo (finiscono con . ! o ?)."""
+    frasi = re.findall(r"[^.!?]+[.!?]+", testo)
+    return " ".join(f.strip() for f in frasi[:n]) if frasi else testo
+
+
+def cronaca(fatti, provider="groq", modello=None, timeout=60):
+    """La cronaca degli ultimi giorni, scritta da un LLM a partire dai fatti
+    (attacchi, riflessi, azione del turno, come sta la colonia). provider
+    "groq" (kit_llm già configurato) o "locale" (Ollama). Restituisce "" se
+    l'LLM non risponde: il gioco va avanti."""
+    from urllib.request import Request, urlopen
+    t0 = time.perf_counter()
+    messaggi = [{"role": "system", "content": CRONACA}, {"role": "user", "content": fatti}]
+    if provider == "groq":
+        import kit_llm
+        nome_modello = kit_llm.STATO["modello"]
+    else:
+        nome_modello = modello or MODELLO_LOCALE
+    riga = {"cronaca_di": fatti, "provider": provider, "modello": nome_modello}
+    try:
+        if provider == "groq":
+            testo = kit_llm.chiama(messaggi, temperature=0.3, tentativi=3, max_tokens=600)
+            testo = re.sub(r"<think>.*?</think>", "", testo, flags=re.S)   # i modelli che ragionano
+        else:
+            corpo = {"model": nome_modello, "stream": False, "messages": messaggi,
+                     "options": {"temperature": 0.3, "num_predict": 220}}
+            richiesta = Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo, ensure_ascii=False).encode(),
+                                headers={"Content-Type": "application/json"})
+            with urlopen(richiesta, timeout=timeout) as risposta:
+                testo = json.load(risposta)["message"]["content"]
+        testo = prime_frasi(" ".join(testo.replace('"', "").split()), MAX_FRASI)
+    except Exception as e:
+        riga["errore"] = f"{type(e).__name__}: {e}"
+        testo = ""
+    riga.update(cronaca=testo, latenza_s=round(time.perf_counter() - t0, 3))
+    LOG.parent.mkdir(exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(json.dumps(riga, ensure_ascii=False) + "\n")
+    return testo
+
+
+class Cronista:
+    """Raccoglie i fatti fra una cronaca e l'altra: attacchi del giocatore,
+    riflessi e azione del turno, ciascuno con il suo motivo; alla fine aggiunge
+    come è cambiata la colonia dall'ultima cronaca."""
+    def __init__(self, world):
+        self.fatti = []
+        self.memoria = Memoria()   # solo per la differenza di conigli, nati e morti
+        self.memoria.foto = Memoria._foto(world)
+
+    def comando(self, chiamata, regione, messaggio):
+        """Un comando del giocatore eseguito: un attacco o un'altra azione."""
+        tipo = "Attacco del giocatore" if tipo_di_attacco(chiamata) else "Comando del giocatore"
+        dove = f" a {regione}" if regione else ""
+        self.fatti.append(f"{tipo}: {descrivi_azione(chiamata)}{dove}. Effetto: {messaggio}")
+
+    def azione(self, tipo, chiamata, motivo, effetto):
+        self.fatti.append(f"{tipo}: {descrivi_azione(chiamata)}. Perché: {motivo or '-'}. Effetto: {effetto}")
+
+    def chiudi(self, world):
+        """Il testo dei fatti per la cronaca; poi si ricomincia da capo."""
+        testo = "\n".join(f"- {f}" for f in self.fatti) or "- Nessun attacco e nessuna azione."
+        testo += f"\nLa colonia: {self.memoria.accaduto(world)}"
+        if world.season:
+            testo += f"\nStagione: {world.season}, fra {world.days_until_season} giorni {world.next_season}."
+        self.fatti = []
+        self.memoria.foto = Memoria._foto(world)
+        return testo
+
+
+def descrivi_azione(chiamata):
+    """Una chiamata in parole semplici, per il racconto."""
+    if chiamata is None:
+        return "nessuna azione"
+    return f"{chiamata['tool']}({', '.join(f'{k}={v}' for k, v in chiamata['args'].items())})"
 
 
 # ---------------------------------------------------------------- la memoria

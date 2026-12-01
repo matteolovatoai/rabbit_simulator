@@ -62,6 +62,8 @@ AVVISI_GUARDRAIL = {
     2: "Guardrail · Autorizzazione per effetti su larga scala",
 }
 FPS = 60
+BANNER_MARGINE = 16   # distanza del banner della cronaca dai bordi della mappa
+BANNER_INTERNO = 16
 EFFETTI_ISTANTANEI_MS = {"terremoto": 880, "voragine": 740}
 APERTURA_VORAGINE_MS = 400
 DISSOLVENZA_OMBRA_MS = 440
@@ -186,6 +188,36 @@ def prepara_aiutante(scelta: str, modello: str | None = None):
     if scelta == "nessuno":
         return aiutante.nessuno, "nessuno", False
     return aiutante.regole, "regole", False
+
+
+def prepara_narratore(scelta: str, modello_groq: str | None = None, modello_locale: str | None = None):
+    """Chi scrive la cronaca: una funzione fatti -> testo, oppure None.
+
+    Con "groq" prova Groq e, se non risponde, il modello locale; con "locale"
+    solo Ollama. Se nessuno dei due è disponibile, niente cronaca.
+    """
+    if scelta == "nessuno":
+        return None
+    groq = False
+    if scelta == "groq":
+        try:
+            aiutante.configura("groq", modello_groq)
+            groq = True
+        except Exception as errore:
+            logging.warning("Groq non disponibile per la cronaca: %s", errore)
+    locale = aiutante.ollama_pronto(modello_locale)
+    if not groq and not locale:
+        logging.warning("Nessun LLM per la cronaca: l'aiutante agisce senza raccontare")
+        return None
+    aiutante.LOG = HELPER_LOG
+
+    def narratore(fatti: str) -> str:
+        testo = aiutante.cronaca(fatti, "groq") if groq else ""
+        if not testo and locale:
+            testo = aiutante.cronaca(fatti, "locale", modello_locale)
+        return testo
+
+    return narratore
 
 
 def a_capo(testo: str, font: pygame.font.Font, larghezza: int) -> list[str]:
@@ -313,7 +345,7 @@ class DissolvenzaOmbra:
 class Game:
     def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
                  interprete=None, nome_interprete: str = "", aiuto=None, *, eventi_divini=False,
-                 sfida_guardrail=False, poteri_liberi=False, livello=1):
+                 sfida_guardrail=False, poteri_liberi=False, livello=1, narratore=None):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
@@ -333,6 +365,8 @@ class Game:
         self.aiuto, self.nome_aiutante, self.aiuto_in_thread = aiuto or prepara_aiutante("regole")
         self.executor_aiutante = ThreadPoolExecutor(max_workers=1)
         self.aiuto_in_attesa = None    # (mondo, giorno, accaduto, future) mentre l'aiutante LLM lavora
+        # con l'aiutante a regole, un LLM (narratore) può scrivere il racconto delle sue azioni
+        self.narratore = narratore
         self.reset()
 
     def invia_comando(self):
@@ -387,6 +421,8 @@ class Game:
             else:
                 esito = esegui(self.world, chiamata)
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
+            if esito["eseguita"] and chiamata["tool"] != "portale":
+                self.cronista.comando(chiamata, colpita, esito["messaggio"])
             if esito["eseguita"] and colpita is not None:
                 self.reagisci(chiamata, colpita)
             if chiamata["tool"] == "portale" and esito["eseguita"]:
@@ -504,6 +540,7 @@ class Game:
             rimasti = self.riflesso_pronto_dal - self.world.tick
             self.messaggi_aiutante = [f"Aiutante, giorno {giorno}: niente riflesso contro {nome}, "
                                       f"in ricarica ({rimasti} tick)."]
+            self.versione_aiutante += 1
             return
         chiamate = aiutante.riflesso(self.world, attacco, regione)
         if not chiamate:
@@ -514,8 +551,9 @@ class Game:
         if esito["eseguita"]:
             self.riflesso_pronto_dal = self.world.tick + aiutante.RICARICA_RIFLESSO
         self.memoria.registra(self.world, accaduto, chiamate[0], effetto, "riflesso")
-        self.messaggi_aiutante = [f"Aiutante, giorno {giorno}: riflesso contro {nome} a {regione}.",
-                                  f"→ {effetto}"]
+        self.mostra_aiutante(f"Aiutante, giorno {giorno}: riflesso contro {nome} a {regione}.", effetto)
+        if esito["eseguita"]:
+            self.cronista.azione("Riflesso dell'aiutante", chiamate[0], aiutante.riflesso.motivo, effetto)
 
     def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
         """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
@@ -528,8 +566,46 @@ class Game:
             effetto = "nessuna azione"
         self.memoria.registra(self.world, accaduto, chiamata, effetto, testo)
         # prima il racconto (fino a 2 righe), poi l'effetto (1 riga)
-        racconto = f"Aiutante, giorno {giorno}: {testo}" if testo else f"Aiutante, giorno {giorno}:"
-        self.messaggi_aiutante = [racconto, f"→ {effetto}"]
+        prefisso = f"Aiutante, giorno {giorno}:"
+        self.mostra_aiutante(f"{prefisso} {testo}" if testo else prefisso, effetto)
+        if chiamata is not None:
+            motivo = testo if self.aiuto_in_thread else aiutante.regole.motivo
+            self.cronista.azione("Azione del turno", chiamata, motivo, effetto)
+        if self.narratore is not None and not self.aiuto_in_thread:
+            # ogni 5 giorni la cronaca: l'LLM la scrive in un thread, poi si apre il banner
+            fatti = self.cronista.chiudi(self.world)
+            self.cronaca_in_attesa = (self.world, giorno, self.executor_aiutante.submit(self.narratore, fatti))
+
+    def mostra_aiutante(self, prima_riga: str, effetto: str):
+        self.messaggi_aiutante = [prima_riga, f"→ {effetto}"]
+        self.versione_aiutante += 1   # un racconto che arriva dopo un'altra azione non la copre
+
+    def applica_cronaca(self):
+        """Quando la cronaca è pronta si apre il banner e il gioco si ferma."""
+        if self.cronaca_in_attesa is None or not self.cronaca_in_attesa[-1].done():
+            return
+        mondo, giorno, future = self.cronaca_in_attesa
+        self.cronaca_in_attesa = None
+        if mondo is not self.world or self.world.finished:
+            return
+        try:
+            testo = future.result()
+        except Exception:
+            testo = ""
+        if testo:
+            self.apri_cronaca(giorno, testo)
+
+    def apri_cronaca(self, giorno: int, testo: str):
+        if self.cronaca_aperta is None:
+            self.pausa_prima_della_cronaca = self.paused
+        self.cronaca_aperta = (giorno, testo)
+        self.paused = True
+        self.elapsed_ms = 0
+
+    def chiudi_cronaca(self):
+        self.cronaca_aperta = None
+        self.paused = self.pausa_prima_della_cronaca or self.world.finished
+        self.elapsed_ms = 0
 
     def reset(self):
         if self.in_attesa is not None:
@@ -561,6 +637,11 @@ class Game:
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
         self.turno_in_ritardo = False
         self.riflesso_pronto_dal = 0   # passo da cui l'aiutante può di nuovo reagire a un attacco
+        self.versione_aiutante = 0
+        self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
+        self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca
+        self.cronaca_aperta = None      # (giorno, testo) mentre il banner è aperto
+        self.pausa_prima_della_cronaca = False
         self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"
                                   + (" e reagisce agli attacchi" if self.nome_aiutante != "nessuno" else "")]
         # la mappa parte senza erba alta: senza un intervento subito i conigli
@@ -731,6 +812,17 @@ class Game:
     def event(self, event: pygame.event.Event) -> bool:
         if event.type == pygame.QUIT:
             return False
+        if self.cronaca_aperta is not None:
+            chiude = (
+                (event.type == pygame.KEYDOWN and not self.command_focused
+                 and event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE,
+                                   pygame.K_F2))
+                or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                    and MAP_VIEW.collidepoint(event.pos))
+            )
+            if chiude:
+                self.chiudi_cronaca()
+                return True
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 if self.posa_portale:
@@ -817,6 +909,7 @@ class Game:
                 self.primo_portale = None
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
+        self.applica_cronaca()
         if self.paused:
             return
         self.elapsed_ms += min(elapsed_ms, 2 * self.tick_ms)
@@ -1610,10 +1703,35 @@ class View:
         self.draw_eventi_divini(game.world, game.camera, game.season_animation_ms, avanzamento)
         self.draw_effetti_mappa(game)
         self.draw_varchi(game)
-        self.draw_zoom_hint(game.camera)
+        if game.cronaca_aperta is None:   # sotto il banner della cronaca non si vede
+            self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)
+        self.draw_cronaca(game)
+
+    def draw_cronaca(self, game: Game):
+        """Il banner della cronaca in fondo alla mappa, mentre il gioco è fermo."""
+        if game.cronaca_aperta is None:
+            return
+        giorno, testo = game.cronaca_aperta
+        larghezza = MAP_VIEW.width - 2 * BANNER_MARGINE
+        righe = a_capo(testo, self.body, larghezza - 2 * BANNER_INTERNO)
+        altezza = 2 * BANNER_INTERNO + 30 + 23 * len(righe) + 26
+        rect = pygame.Rect(MAP_VIEW.x + BANNER_MARGINE, MAP_VIEW.bottom - BANNER_MARGINE - altezza,
+                           larghezza, altezza)
+        fondo = pygame.Surface(rect.size, pygame.SRCALPHA)
+        fondo.fill((*pygame.Color(PANEL)[:3], 238))
+        self.screen.blit(fondo, rect)
+        pygame.draw.rect(self.screen, ACCENT, rect, 2, border_radius=6)
+        x, y = rect.x + BANNER_INTERNO, rect.y + BANNER_INTERNO
+        self.text(f"Cronaca dell'aiutante · giorno {giorno}", (x, y), ACCENT)
+        y += 30
+        for riga in righe:
+            self.text(riga, (x, y), TEXT)
+            y += 23
+        self.text("Il gioco è in pausa · clic sulla mappa, Spazio o Invio per continuare",
+                  (x, y + 4), SUBTLE, self.small)
 
 
 def scegli_livello(window, clock):
@@ -1675,6 +1793,11 @@ def main():
         help="chi aiuta i conigli ogni 5 giorni: regole (predefinito), LLM locale con Ollama "
              "(senza Ollama le regole), LLM con Groq o nessuno. Tranne nessuno, reagisce anche agli attacchi",
     )
+    parser.add_argument(
+        "--racconto", choices=("groq", "locale", "nessuno"), default="groq",
+        help="chi scrive la cronaca dell'aiutante a regole ogni 5 giorni: Groq (predefinito, con il "
+             "modello locale di riserva), solo il modello locale, o nessuna cronaca",
+    )
     options = parser.parse_args()
     tick_ms = options.tick_seconds * 1000
     if not math.isfinite(tick_ms) or tick_ms < 1:
@@ -1690,6 +1813,9 @@ def main():
     interprete, nome_interprete = prepara_interprete(options.interprete, modello_chat)
     aiuto = prepara_aiutante(options.aiutante,
                              options.modello_locale if options.aiutante == "locale" else options.modello)
+    narratore = None
+    if options.aiutante == "regole":
+        narratore = prepara_narratore(options.racconto, options.modello, options.modello_locale)
     pygame.display.init()
     pygame.font.init()
     game = None
@@ -1705,7 +1831,7 @@ def main():
                 return
         game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto,
                     sfida_guardrail=options.interprete == "ollama", poteri_liberi=options.poteri_liberi,
-                    livello=1 if livello is None else livello)
+                    livello=1 if livello is None else livello, narratore=narratore)
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)

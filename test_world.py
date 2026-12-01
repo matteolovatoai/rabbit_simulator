@@ -1497,6 +1497,67 @@ class GuardrailTests(unittest.TestCase):
         self.assertIn("in ricarica", game.messaggi_aiutante[0])
         self.assertEqual(game.world.meteo["nord"], "siccita")
 
+    def test_la_cronaca_apre_il_banner_e_ferma_il_gioco(self):
+        import pygame
+        from game import Game
+
+        richieste = []
+
+        def narratore(fatti):
+            richieste.append(fatti)
+            return "Ti racconto la settimana."
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True, narratore=narratore)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        # al passo 0 le regole hanno già agito e la cronaca è in scrittura
+        game.cronaca_in_attesa[-1].result(timeout=2)
+        game.applica_cronaca()
+        self.assertIn("Azione del turno", richieste[0])
+        self.assertIn("Perché:", richieste[0])                     # il motivo delle regole
+        self.assertEqual(game.cronaca_aperta, (1, "Ti racconto la settimana."))
+        self.assertTrue(game.paused)
+        tick = game.world.tick
+        game.update(5000)
+        self.assertEqual(game.world.tick, tick)                    # fermo finché il banner è aperto
+        game.event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0))
+        self.assertIsNone(game.cronaca_aperta)
+        self.assertFalse(game.paused)                              # riprende com'era
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        fatti = "\n".join(game.cronista.fatti)
+        self.assertIn("Attacco del giocatore: cambia_meteo(evento=siccita, regione=nord) a nord", fatti)
+        self.assertIn("Riflesso dell'aiutante: cambia_meteo(evento=normale, regione=nord)", fatti)
+        self.assertEqual(len(richieste), 1)                        # i riflessi non chiamano l'LLM
+
+    def test_il_banner_si_chiude_con_un_clic_sulla_mappa_e_rispetta_la_pausa(self):
+        import pygame
+        from game import MAP_VIEW, Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        game.paused = True                                         # il giocatore aveva messo in pausa
+        game.apri_cronaca(3, "Testo.")
+        game.event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=MAP_VIEW.center))
+        self.assertIsNone(game.cronaca_aperta)
+        self.assertTrue(game.paused)                               # resta in pausa
+
+    def test_una_cronaca_della_partita_di_prima_non_si_apre(self):
+        from concurrent.futures import Future
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        vecchia = Future()
+        vecchia.set_result("Cronaca vecchia.")
+        mondo_vecchio = game.world
+        game.reset()
+        game.cronaca_in_attesa = (mondo_vecchio, 1, vecchia)
+        game.applica_cronaca()
+        self.assertIsNone(game.cronaca_aperta)
+
     def test_senza_aiutante_nessun_riflesso(self):
         from game import Game
 

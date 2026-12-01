@@ -88,6 +88,13 @@ in tutta la mappa. Fa due cose:
   portali). Per default la sceglie l'aiutante a regole, che nelle misure fa
   crescere e sparge la colonia più dell'LLM locale. Con `--aiutante locale` la
   sceglie il modello locale di Ollama (se non risponde, si torna alle regole).
+- **Ogni 5 giorni racconta la cronaca.** Con l'aiutante a regole, un LLM scrive
+  da 3 a 4 frasi su cosa è successo: i tuoi attacchi, le sue risposte e il
+  perché, come sta la colonia. La cronaca si apre in un banner in fondo alla
+  mappa e il gioco resta in pausa finché non la chiudi con un clic sulla mappa,
+  **Spazio** o **Invio**. Le azioni le decidono sempre le regole: l'LLM le
+  racconta soltanto. `--racconto groq` (predefinito, con il modello locale di
+  riserva), `--racconto locale` oppure `--racconto nessuno`.
 - **A ogni attacco reagisce subito con un riflesso**, al massimo uno al giorno
   (8 tick di ricarica), nella regione dove l'attacco colpisce più conigli:
 

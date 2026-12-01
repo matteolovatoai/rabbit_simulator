@@ -14,7 +14,8 @@ Cinque aiutanti, tutti con la stessa firma `aiutante(world, memoria) -> [chiamat
             popolata, se non ha acqua; una tana nella regione abitata, in
             inverno o a 5 giorni dall'inverno, con più conigli senza posto in
             tana; letargo nella regione abitata in inverno più popolata;
-            altrimenti un fiume
+            con almeno 30 conigli e più del 60% in una regione, un portale da
+            lì verso la regione con acqua e più erba; altrimenti un fiume
             nella regione più popolata senza acqua; se hanno tutte acqua,
             pioggia nella più popolata
 - llm       un LLM (Groq) che legge lo stato del mondo e chiama uno strumento
@@ -90,6 +91,10 @@ def stato_in_testo(world):
         else:
             giorni = EPIDEMIC_INTERVAL - world.epidemic_day
             righe.append(f"Prossima epidemia fra {giorni} giorni, nella regione che avrà più conigli.")
+    coppie = sorted({tuple(sorted((regione_di(*p, world.width), regione_di(*q, world.width))))
+                     for p, q in world.portali.items()})
+    if coppie:
+        righe.append("Portali già aperti fra: " + ", ".join(f"{p}-{q}" for p, q in coppie) + ".")
     righe.append("regione | conigli | cibo medio (0-100) | erba alta | acqua | meteo")
     for r, s in stato(world).items():
         meteo = s["meteo"] + (f" (ancora {s['giorni_meteo']} giorni)" if s["giorni_meteo"] else "")
@@ -116,6 +121,10 @@ def a_caso(world, memoria=None):
     return [{"tool": nome, "args": args}]
 
 
+PORTALE_MINIMO = 30   # le regole aprono un portale solo con almeno 30 conigli
+PORTALE_QUOTA = 0.6   # e se la regione più popolata ne ha più del 60%
+
+
 def regole(world, memoria=None):
     s = stato(world)
     abitate = [r for r in REGIONI_AIUTANTE if s[r]["conigli"]]
@@ -138,6 +147,12 @@ def regole(world, memoria=None):
     if senza_letargo:
         r = max(senza_letargo, key=lambda r: s[r]["conigli"])
         return [{"tool": "letargo", "args": {"regione": r}}]
+    totale = sum(s[r]["conigli"] for r in abitate)
+    if totale >= PORTALE_MINIMO and s[piu_popolata]["conigli"] > PORTALE_QUOTA * totale:
+        # colonia ammassata: un portale (uno nuovo a ogni turno) verso la regione più verde
+        a = max((r for r in REGIONI_AIUTANTE if r != piu_popolata),
+                key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
+        return [{"tool": "portale", "args": {"da": piu_popolata, "a": a}}]
     senza_acqua = [r for r in abitate if s[r]["acqua_pct"] == 0]
     if senza_acqua:
         r = max(senza_acqua, key=lambda r: s[r]["conigli"])
@@ -161,6 +176,10 @@ DESCRIZIONI = {
                   "nella tana libera più vicina (entro 40 passi) e ci restano fino alla primavera.",
     "letargo": "Per 5 giorni i conigli della regione stanno nelle tane e consumano solo il 40% "
                "del cibo. Serve a passare l'inverno, quando l'erba non ricresce.",
+    "portale": "Apre due varchi collegati: l'ingresso dove i conigli della regione da sono più "
+               "fitti, l'uscita dove c'è più erba alta nella regione a. Chi passa su un varco "
+               "esce dall'altro, nei due sensi; i portali restano per sempre. Serve a dividere "
+               "una colonia ammassata in una regione sola.",
 }
 DESCRIZIONE_REGIONE = "La regione in cui agire: nord, sud, est, ovest o centro."
 
@@ -198,6 +217,9 @@ verso l'erba più vicina.
 una colonia divisa fra più regioni perde meno. Preparare acqua o concime nelle regioni \
 vicine a quella della colonia aiuta i giovani a fermarsi lì.
 - Un meteo diverso da normale dura 5 giorni, poi torna normale da solo.
+- Il portale (da, a) collega il punto più affollato della regione da con il punto più \
+erboso della regione a: i conigli che ci passano sopra cambiano regione. Serve a non \
+avere tutti i conigli in una zona sola.
 
 Guarda lo stato del mondo e chiama esattamente uno strumento: l'azione che secondo te \
 salva o fa crescere più conigli nei prossimi 5 giorni. Nessuno strumento crea erba \

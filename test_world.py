@@ -1621,6 +1621,29 @@ class NuoviEventiTests(unittest.TestCase):
         self.assertIs(world.tiles[30][20], Terrain.BARREN)
         self.assertFalse(world.buchi_neri)
 
+    def test_portale_dell_aiutante_divide_una_colonia_ammassata(self):
+        import aiutante
+        from azioni import esegui, regione_di
+        from strumenti import STRUMENTI_AIUTANTE
+        world = World(survival=True)
+        world.rabbits = [world.new_rabbit(x, y) for x in range(50, 60) for y in range(20, 24)]
+        for x in range(40, 80):                               # il nord ha già l'acqua
+            world.tiles[3][x] = Terrain.WATER
+        mossa = aiutante.regole(world)[0]                     # 40 conigli tutti al nord
+        self.assertEqual(mossa["tool"], "portale")
+        self.assertEqual(mossa["args"]["da"], "nord")
+        esito = esegui(world, mossa, STRUMENTI_AIUTANTE)
+        self.assertTrue(esito["eseguita"], esito)
+        self.assertEqual(len(world.portali), 2)
+        ingresso, uscita = sorted(world.portali, key=lambda c: regione_di(*c, world.width) != "nord")
+        self.assertEqual(regione_di(*ingresso, world.width), "nord")
+        self.assertEqual(regione_di(*uscita, world.width), mossa["args"]["a"])
+        passati = [c for c in world.rabbits if regione_di(c.x, c.y, world.width) == mossa["args"]["a"]]
+        self.assertGreater(len(passati), 0)                   # i vicini all'ingresso passano subito
+        self.assertEqual(len({c.position for c in world.rabbits}), len(world.rabbits))
+        rifiuto = esegui(world, {"tool": "portale", "args": {"da": "nord", "a": "nord"}}, STRUMENTI_AIUTANTE)
+        self.assertFalse(rifiuto["eseguita"])
+
 
 if __name__ == "__main__":
     unittest.main()

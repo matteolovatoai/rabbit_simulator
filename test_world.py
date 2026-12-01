@@ -1054,6 +1054,51 @@ class GuardrailTests(unittest.TestCase):
                 self.assertEqual(game.world.tiles[30][21], Terrain.SHORT_GRASS)
                 self.assertIsNone(game.anteprima_guardrail)
 
+    def test_il_ghiaccio_regionale_include_bacini_separati_e_rispetta_il_confine(self):
+        from azioni import anteprima_comandi_divini
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=2)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        mondo = game.world
+        mondo.tiles = [[Terrain.SHORT_GRASS] * mondo.width for _ in range(mondo.height)]
+        interne = {(20, 12), (64, 41)}
+        esterne = {(64, 42), (20, 60)}
+        for x, y in interne | esterne:
+            mondo.tiles[y][x] = Terrain.WATER
+        azione = {"tool": "ghiaccio", "args": {"regione": "nord", "durata_giorni": 2}}
+        self.assertEqual(anteprima_comandi_divini(mondo, [azione]), interne)
+
+        interpretazione = {"tool": "ghiaccio", "args": {"regione": "centro", "porzione": "nord",
+                                                       "massimo_celle": 1, "durata_giorni": 2}}
+        for comando in ("Ghiaccia soltanto l'acqua nella zona nord per due giorni.",
+                        "Ghiaccia l'acqua a nord", "Ghiaccia l'acqua a nord della mappa"):
+            with self.subTest(comando=comando):
+                mondo.ghiaccio_fine.clear()
+                for x, y in interne:
+                    mondo.tiles[y][x] = Terrain.WATER
+                self.invia_risposta(game, "proponi", [interpretazione], comando=comando)
+                self.assertEqual(set(mondo.ghiaccio_fine), interne)
+                for x, y in esterne:
+                    self.assertIs(mondo.tiles[y][x], Terrain.WATER)
+
+    def test_la_porzione_di_un_bacino_resta_distinta_dalla_regione(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        mondo = game.world
+        mondo.tiles = [[Terrain.SHORT_GRASS] * mondo.width for _ in range(mondo.height)]
+        for y in range(63, 66):
+            mondo.tiles[y][64] = Terrain.WATER
+        mondo.tiles[12][20] = Terrain.WATER
+        azione = {"tool": "ghiaccio", "args": {"regione": "centro", "porzione": "nord"}}
+        self.invia_risposta(game, "proponi", [azione], comando="Ghiaccia la metà a nord del laghetto centrale.")
+        self.assertEqual(set(mondo.ghiaccio_fine), {(64, 63), (64, 64)})
+        self.assertIs(mondo.tiles[12][20], Terrain.WATER)
+
     def test_area_del_tornado_valida_anche_dopo_il_primo_tick(self):
         from azioni import anteprima_comandi_divini
 

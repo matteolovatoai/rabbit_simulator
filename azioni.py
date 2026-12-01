@@ -781,7 +781,7 @@ def _crolla_tane(world, area):
     world.tane.difference_update(celle)
     if centri:
         world.tane_centri = [cella for cella in world.tane_centri if cella not in centri]
-    return len(centri), len(celle)
+    return centri, celle
 
 
 def collega_portali(world, primo, secondo):
@@ -799,16 +799,25 @@ def valida_cella_portale(world, cella):
         raise ValueError("Scegli una cella percorribile senza portali.")
 
 
-def _applica_nuovo_evento(world, nome, p):
+def _applica_nuovo_evento(world, nome, p, effetti_grafici=None):
     centro, area = _area_nuovo_evento(world, nome, p)
     if nome == "distruggi_carote":
         distrutte = world.carote.intersection(area)
         world.carote.difference_update(distrutte)
         return f"Carote distrutte: {len(distrutte)}."
     if nome == "terremoto":
-        tane, celle = _crolla_tane(world, area)
-        return f"Terremoto: {tane} tane crollate, {celle} celle di riparo perse."
+        centri, celle = _crolla_tane(world, area)
+        if effetti_grafici is not None and area:
+            if centro is None:
+                centro = tuple(sum(cella[i] for cella in area) / len(area) for i in range(2))
+            effetti_grafici.append((nome, centro, tuple(sorted(centri or celle)), ()))
+        return f"Terremoto: {len(centri)} tane crollate, {len(celle)} celle di riparo perse."
     if nome == "ombra_permanente":
+        if effetti_grafici is not None:
+            area_set = set(area)
+            celle = area_set - world.ombra if p["attiva"] else area_set & world.ombra
+            if celle:
+                effetti_grafici.append((nome, None, tuple(sorted(celle)), ()))
         if p["attiva"]:
             world.ombra.update(area)
         else:
@@ -816,6 +825,12 @@ def _applica_nuovo_evento(world, nome, p):
         world.terrain_version += 1
         return f"Ombra {'attivata' if p['attiva'] else 'revocata'} su {len(area)} celle."
     if nome == "voragine":
+        if effetti_grafici is not None and area:
+            sequenza = area
+            if p.get("area_limite") is not None:
+                sequenza = tuple(sorted(area, key=lambda cella: (_distanza_quadrata(cella, centro), cella)))
+            terreno_precedente = tuple(world.tiles[y][x] for x, y in sequenza)
+            effetti_grafici.append((nome, centro, sequenza, terreno_precedente))
         for cella in area:
             _cambia_tile_evento(world, cella, Terrain.CHASM)
         world.carote.difference_update(area)
@@ -877,9 +892,14 @@ def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
             parametri["area_limite"] = frozenset((cella,))
             if nome == "meteore":
                 parametri["diametro"] = 1
-    elif poteri_distruttivi and parametri["regione"] == "tutto" and (
-            nome == "ghiaccio" or (nome == "fuoco" and not args.keys() & {"raggio", "forma"})):
-        parametri["area_limite"] = frozenset(celle_di("tutto", world.width))
+    elif poteri_distruttivi:
+        regione = parametri["regione"]
+        ghiaccio_regionale = nome == "ghiaccio" and (
+            regione == "tutto" or ("regione" in args and parametri["porzione"] == "tutto")
+        )
+        fuoco_globale = nome == "fuoco" and regione == "tutto" and not args.keys() & {"raggio", "forma"}
+        if ghiaccio_regionale or fuoco_globale:
+            parametri["area_limite"] = frozenset(celle_di(regione, world.width))
     if nome == "tornado" and poteri_distruttivi and (x_fine is not None or parametri["regione"] == "tutto"):
         sx, dx = sorted((x, x_fine)) if x_fine is not None else (0, world.width - 1)
         alto, basso = sorted((y, y_fine)) if y_fine is not None else (0, world.height - 1)
@@ -951,7 +971,7 @@ def anteprima_comandi_divini(world, chiamate):
     return area
 
 
-def esegui_comando_divino(world, chiamata, *, poteri_distruttivi=False):
+def esegui_comando_divino(world, chiamata, *, poteri_distruttivi=False, effetti_grafici=None):
     nome = chiamata["tool"]
     if not poteri_distruttivi and nome not in EVENTI_DIVINI:
         return esegui(world, chiamata, STRUMENTI_PARTITA)
@@ -972,7 +992,7 @@ def esegui_comando_divino(world, chiamata, *, poteri_distruttivi=False):
         elif nome == "portale":
             messaggio = "Clicca la prima cella del portale."
         elif nome in NUOVI_EVENTI:
-            messaggio = _applica_nuovo_evento(world, nome, parametri)
+            messaggio = _applica_nuovo_evento(world, nome, parametri, effetti_grafici)
         else:
             azione = rimuovi_erba if nome == "rimuovi_erba" else EVENTI_DIVINI[nome]
             messaggio = azione(world, **parametri)

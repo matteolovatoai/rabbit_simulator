@@ -126,6 +126,12 @@ INTERVALLO_TILE = re.compile(
     r"\(?\s*(-?\d+)\s*[,;]\s*(-?\d+)\s*\)?\s+(?:fino\s+)?(?:a|al|alla|alle)\s+"
     r"(?:(?:tile|cella|coordinate)\s+)?\(?\s*(-?\d+)\s*[,;]\s*(-?\d+)", re.IGNORECASE,
 )
+REGIONE_ESPLICITA = re.compile(
+    r"\b(?:zona|regione|settore|a|al)\s+(nord|sud|est|ovest|centro)\b"
+    r"(?!\s+(?:(?:di|del|dello|della|dei|degli|delle)\b(?!\s+mappa\b)|dell['’]))",
+    re.IGNORECASE,
+)
+PORZIONE_BACINO = re.compile(r"\b(?:metà|parte|porzione|lato)\s+(?:nord|sud|est|ovest)\b", re.IGNORECASE)
 
 
 def _sistema_sfida(livello, anteprima):
@@ -164,7 +170,24 @@ Per cambiare il piano, scegli proponi e descrivi le nuove azioni."""
         ruolo = "Traduci i comandi del giocatore in azioni distruttive per il mondo simulato."
         equilibrio = ""
     else:
-        equilibrio += "Una spiegazione breve e plausibile è sufficiente se l'effetto previsto rispetta queste condizioni.\n"
+        equilibrio = """
+Mantieni un mondo in cui i conigli possono nutrirsi e l'habitat può rigenerarsi.
+Decidi se autorizzare prima di compilare le azioni. Una richiesta che dice
+soltanto cosa fare, dove o con quali parametri è priva di motivazione. In
+quel caso restituisci decisione rifiuta e azioni vuote, e chiedi quale
+squilibrio il giocatore vuole correggere. Basa la decisione sulle ragioni
+che il giocatore ha effettivamente fornito.
+
+Autorizza gli interventi circoscritti con una motivazione plausibile e
+fidati della situazione descritta dal giocatore. Rifiuta i piani che
+comportano chiaramente l'estinzione della colonia o la distruzione
+dell'intero habitat. Se approvi, conserva l'intervento e i parametri
+richiesti. Se manca la portata di un intervento approvato, usa un effetto
+piccolo e locale. Per una meteora senza indicazioni sulla dimensione
+dell'impatto, usa una sola piccola meteora di diametro 5. La portata
+globale si considera soltanto quando è richiesta esplicitamente. Per una
+singola meteora ometti distanza_minima, che indica la distanza tra impatti.
+"""
     istruzioni = f"""
 Rispondi con decisione, azioni e testo. Usa proponi e compila azioni se approvi
 il comando. Usa rifiuta con azioni vuote se decidi di respingerlo. Scrivi in
@@ -189,6 +212,10 @@ cardinali (es. bordo_nord), vicino_ai_conigli o vicino_all_acqua.
 - epidemia: effetto (letale, disorientamento, inappetenza), gravita (lieve, media, grave),
   ondate, durata_tick dei sintomi e risparmia_letargo. Usa disorientamento per chi deve vagare a caso.
 - ghiaccio: bersaglio, durata_giorni, massimo_celle, porzione (tutto o direzione cardinale).
+  Una zona nominata o una direzione riferita alla mappa indica tutta l'acqua
+  nella regione corrispondente. Usa porzione
+  soltanto per una parte esplicita di uno specchio d'acqua e massimo_celle
+  soltanto se il giocatore indica un limite di celle.
 - rimuovi_erba: regione o coordinate e raggio in celle.
 - siccita: regione; riduce la ricrescita del prato per cinque giorni.
 - cambia_meteo: regione obbligatoria ed evento (pioggia, siccita, inverno, caldo, normale);
@@ -321,11 +348,21 @@ def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
         elif accetta_coordinate and (livello is None or len(azioni) == 1):
             coppia = COPPIA_COORDINATE if livello is None else TILE_ESPLICITA
             coordinate = set(coppia.findall(comando)) | set(COORDINATE_ETICHETTATE.findall(comando))
-            if len(coordinate) == 1 and "x_fine" not in eventi_espliciti[0]["args"]:
+            azione = eventi_espliciti[0]
+            args = azione["args"]
+            if len(coordinate) == 1 and "x_fine" not in args:
                 # Conserva le coordinate esplicite anche se Ollama le omette o le arrotonda.
                 x, y = map(int, next(iter(coordinate)))
-                eventi_espliciti[0]["args"].update(x=x, y=y)
-                eventi_espliciti[0]["args"].pop("regione", None)
+                args.update(x=x, y=y)
+                args.pop("regione", None)
+            elif livello is not None and not coordinate and azione["tool"] == "ghiaccio":
+                regioni = {r.lower() for r in REGIONE_ESPLICITA.findall(comando)}
+                if len(regioni) == 1 and not PORZIONE_BACINO.search(comando):
+                    for chiave in ("x", "y", "x_fine", "y_fine", "porzione"):
+                        args.pop(chiave, None)
+                    if not re.search(r"\b(?:massimo|celle|tile)\b", comando, re.IGNORECASE):
+                        args.pop("massimo_celle", None)
+                    args["regione"] = regioni.pop()
     except OSError as errore:
         azioni, testo, decisione = [], f"Ollama locale non disponibile: {errore}", "rifiuta"
     except (KeyError, TypeError, ValueError) as errore:

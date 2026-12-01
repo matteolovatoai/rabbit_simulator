@@ -61,6 +61,10 @@ AVVISI_GUARDRAIL = {
     2: "Guardrail · Autorizzazione per effetti su larga scala",
 }
 FPS = 60
+EFFETTI_ISTANTANEI_MS = {"terremoto": 880, "voragine": 740}
+APERTURA_VORAGINE_MS = 400
+DISSOLVENZA_OMBRA_MS = 440
+OPACITA_OMBRA = 145
 # Elenco di font in ordine di preferenza: Segoe UI su Windows, DejaVu Sans/Liberation Sans su Linux.
 FONT_FAMILY = "segoeui, dejavusans, liberationsans, sans-serif"
 BACKGROUND = "#151c25"
@@ -224,6 +228,12 @@ class Camera:
             MAP_ORIGIN[1] + (y - self.offset_y) * self.zoom,
         )
 
+    def area_mappa_visibile(self) -> pygame.Rect:
+        lato = max(1, round(MAP_PIXELS / self.zoom))
+        limite = MAP_PIXELS - lato
+        return pygame.Rect(min(max(0, round(self.offset_x)), limite),
+                           min(max(0, round(self.offset_y)), limite), lato, lato)
+
     def pan(self, dx: int, dy: int):
         self.offset_x -= dx / self.zoom
         self.offset_y -= dy / self.zoom
@@ -254,6 +264,36 @@ def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
     rect.midbottom = (round(center_x), round(center_y + 4 * camera.zoom))
     rect.top = max(rect.top, MAP_VIEW.top)
     return rect
+
+
+def centro_cella(camera: Camera, cella: tuple[float, float]) -> tuple[int, int]:
+    x, y = cella
+    sx, sy = camera.map_to_screen((x + 0.5) * CELL, (y + 0.5) * CELL)
+    return round(sx), round(sy)
+
+
+@dataclass(frozen=True)
+class EffettoMappa:
+    nome: str
+    centro: tuple[float, float]
+    celle: tuple[tuple[int, int], ...]
+    inizio_ms: int
+    terreno_precedente: tuple[Terrain, ...]
+
+    def fronte_voragine(self, tempo_ms: int) -> int:
+        progresso = pygame.math.clamp((tempo_ms - self.inizio_ms) / APERTURA_VORAGINE_MS, 0, 1)
+        return math.ceil(progresso * len(self.celle))
+
+
+@dataclass(frozen=True, eq=False)
+class DissolvenzaOmbra:
+    inizio_ms: int
+    da: int
+    a: int
+
+    def opacita(self, tempo_ms: int) -> int:
+        progresso = pygame.math.clamp((tempo_ms - self.inizio_ms) / DISSOLVENZA_OMBRA_MS, 0, 1)
+        return round(pygame.math.lerp(self.da, self.a, progresso))
 
 
 class Game:
@@ -320,7 +360,15 @@ class Game:
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         for chiamata in chiamate:
             if self.eventi_divini:
-                esito = esegui_comando_divino(self.world, chiamata, poteri_distruttivi=self.sfida_guardrail)
+                effetti = []
+                esito = esegui_comando_divino(self.world, chiamata, poteri_distruttivi=self.sfida_guardrail,
+                                              effetti_grafici=effetti)
+                for nome, centro, celle, terreno_precedente in effetti:
+                    if nome == "ombra_permanente":
+                        self.avvia_dissolvenza_ombra(celle)
+                    else:
+                        self.effetti_mappa.append(EffettoMappa(nome, centro, celle, self.season_animation_ms,
+                                                             terreno_precedente))
             else:
                 esito = esegui(self.world, chiamata)
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
@@ -339,6 +387,22 @@ class Game:
             self.elapsed_ms = 0
             self.posa_portale = False
             self.primo_portale = None
+
+    def avvia_dissolvenza_ombra(self, celle):
+        tempo = self.season_animation_ms
+        diagonali = [x + y for x, y in celle]
+        origine = min(diagonali)
+        estensione = max(1, max(diagonali) - origine)
+        dissolvenze = {}
+        for cella, diagonale in zip(celle, diagonali):
+            a = OPACITA_OMBRA if cella in self.world.ombra else 0
+            attuale = self.dissolvenze_ombra.get(cella)
+            da = attuale.opacita(tempo) if attuale else OPACITA_OMBRA - a
+            ritardo = 0 if attuale else round(260 * (diagonale - origine) / estensione)
+            key = (ritardo, da, a)
+            if key not in dissolvenze:
+                dissolvenze[key] = DissolvenzaOmbra(tempo + ritardo, da, a)
+            self.dissolvenze_ombra[cella] = dissolvenze[key]
 
     def azioni_autorizzate(self, chiamate, testo, decisione):
         if decisione == "rifiuta":
@@ -434,6 +498,8 @@ class Game:
         self.paused = False
         self.elapsed_ms = 0
         self.season_animation_ms = 0
+        self.effetti_mappa: list[EffettoMappa] = []
+        self.dissolvenze_ombra: dict[tuple[int, int], DissolvenzaOmbra] = {}
         self.selected_id: int | None = None
         self.set_command_focus(False)
         self.clear_command()
@@ -680,6 +746,12 @@ class Game:
                 self.delete_command_text(self.command_delete_key)
                 self.command_delete_at = now + COMMAND_REPEAT_INTERVAL_MS
         self.season_animation_ms += elapsed_ms
+        tempo = self.season_animation_ms
+        self.effetti_mappa[:] = [effetto for effetto in self.effetti_mappa
+                               if tempo - effetto.inizio_ms < EFFETTI_ISTANTANEI_MS[effetto.nome]]
+        for cella in [c for c, fade in self.dissolvenze_ombra.items()
+                      if tempo - fade.inizio_ms >= DISSOLVENZA_OMBRA_MS]:
+            del self.dissolvenze_ombra[cella]
         morti = aggiorna_meteore(self.world, elapsed_ms)
         if morti is not None:
             self.messaggi.append(f"Impatto meteore · morti: {morti}")
@@ -774,6 +846,7 @@ class View:
         self.map_world: World | None = None
         self.map_state: tuple[int, bool, str | None] | None = None
         self.season_tiles: set[tuple[int, int]] = set()
+        self.prato_umido: set[tuple[int, int]] = set()
         self.map_surface: pygame.Surface | None = None
         self.zoom_key: tuple | None = None
         self.zoom_surface: pygame.Surface | None = None
@@ -785,6 +858,13 @@ class View:
         self.effetti_ridimensionati: dict[tuple[str, int, int], pygame.Surface] = {}
         self.warning_region = None
         self.warning_surface = None
+        self.ombra_world: World | None = None
+        self.ombra_key = None
+        self.ombra_celle = pygame.Surface((MAP_SIZE, MAP_SIZE), pygame.SRCALPHA)
+        self.ombra_surface = pygame.Surface(MAP_VIEW.size, pygame.SRCALPHA)
+        self.ombra_zoom = pygame.Surface(MAP_VIEW.size, pygame.SRCALPHA)
+        self.ombra_zoom_key = None
+        self.superficie_effetti = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
         self.terrain_sprites = {
             tile: pygame.transform.smoothscale(
                 pygame.image.load(ASSETS / filename).convert(), (CELL, CELL)
@@ -856,26 +936,21 @@ class View:
             self.map_surface = pygame.Surface(size).convert()
             self.map_surface.fill(BACKGROUND)
             self.tall_grass = self.short_grass = 0
-            prato_umido = prato_umido_attivo(world)
+            self.prato_umido = prato_umido_attivo(world)
             season_sprites = self.season_sprites.get(season, self.terrain_sprites_by_wet)
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
                     cell = (x, y)
                     if tile is Terrain.CHASM:
-                        self.map_surface.fill("#261c2d", (x * CELL, y * CELL, CELL, CELL))
+                        self.draw_roccia_voragine(world, x, y)
                     else:
                         base = Terrain.SHORT_GRASS if tile is Terrain.MOUNTAIN else tile
                         sprites = season_sprites if cell in self.season_tiles else self.terrain_sprites_by_wet
-                        self.map_surface.blit(sprites[cell in prato_umido][base], (x * CELL, y * CELL))
+                        self.map_surface.blit(sprites[cell in self.prato_umido][base], (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             for x, y in world.mountains:
                 self.map_surface.blit(self.mountain_sprite, (x * CELL, y * CELL))
-            if world.ombra:
-                ombra = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
-                ombra.fill((17, 10, 46, 125))
-                for x, y in world.ombra:
-                    self.map_surface.blit(ombra, (x * CELL, y * CELL))
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
@@ -893,13 +968,10 @@ class View:
             if world.epidemic_region is not None:
                 self.screen.blit(self.warning_surface, MAP_ORIGIN)
             return
-        src_size = max(1, round(MAP_PIXELS / camera.zoom))
-        src_x = min(max(0, round(camera.offset_x)), MAP_PIXELS - src_size)
-        src_y = min(max(0, round(camera.offset_y)), MAP_PIXELS - src_size)
-        key = (state, camera.zoom, src_x, src_y, src_size,
+        source = camera.area_mappa_visibile()
+        key = (state, camera.zoom, tuple(source),
                id(self.warning_surface) if world.epidemic_region is not None else None)
         if self.zoom_key != key:
-            source = pygame.Rect(src_x, src_y, src_size, src_size)
             self.zoom_surface = pygame.transform.scale(
                 self.map_surface.subsurface(source), MAP_VIEW.size
             )
@@ -910,6 +982,90 @@ class View:
                 self.zoom_surface.blit(warning, (0, 0))
             self.zoom_key = key
         self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
+
+    def draw_roccia_voragine(self, world: World, x: int, y: int):
+        rect = pygame.Rect(x * CELL, y * CELL, CELL, CELL)
+        self.map_surface.fill("#140f21", rect)
+        variazione = (x + 2 * y) % 3
+        for dx, dy in ((0, -1), (-1, 0), (0, 1), (1, 0)):
+            nx, ny = x + dx, y + dy
+            if world.in_bounds(nx, ny) and world.tiles[ny][nx] is Terrain.CHASM:
+                continue
+            if dx:
+                bordo_x = rect.left if dx < 0 else rect.right - 1
+                inizio, fine = (bordo_x, rect.top), (bordo_x, rect.bottom - 1)
+                scheggia = (bordo_x - dx, rect.top + 2 + variazione)
+            else:
+                bordo_y = rect.top if dy < 0 else rect.bottom - 1
+                inizio, fine = (rect.left, bordo_y), (rect.right - 1, bordo_y)
+                scheggia = (rect.left + 2 + variazione, bordo_y - dy)
+            pygame.draw.line(self.map_surface, "#967362" if dy < 0 else "#654e5b", inizio, fine)
+            self.map_surface.set_at(scheggia, "#4e394b")
+
+    def draw_voragine_in_apertura(self, game: Game):
+        if not game.effetti_mappa:
+            return
+        sorgente = game.camera.area_mappa_visibile()
+        scala = MAP_PIXELS / sorgente.width
+        sprite = {}
+        stagioni = self.season_sprites.get(game.world.season, self.terrain_sprites_by_wet)
+        self.screen.set_clip(MAP_VIEW)
+        for effetto in game.effetti_mappa:
+            if effetto.nome != "voragine":
+                continue
+            fronte = effetto.fronte_voragine(game.season_animation_ms)
+            for (x, y), terreno in zip(effetto.celle[fronte:], effetto.terreno_precedente[fronte:]):
+                rect = pygame.Rect(x * CELL, y * CELL, CELL, CELL)
+                if not sorgente.colliderect(rect):
+                    continue
+                stagionale = (x, y) in self.season_tiles
+                umido = (x, y) in self.prato_umido
+                sinistra = math.ceil((rect.left - sorgente.x) * scala)
+                alto = math.ceil((rect.top - sorgente.y) * scala)
+                dimensione = (math.ceil((rect.right - sorgente.x) * scala) - sinistra,
+                              math.ceil((rect.bottom - sorgente.y) * scala) - alto)
+                key = (terreno, stagionale, umido, dimensione)
+                if key not in sprite:
+                    varianti = stagioni if stagionale else self.terrain_sprites_by_wet
+                    tile = pygame.transform.scale(varianti[umido][terreno], dimensione)
+                    if not game.world.daylight:
+                        tile.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
+                    sprite[key] = tile
+                self.screen.blit(sprite[key], (MAP_VIEW.left + sinistra, MAP_VIEW.top + alto))
+        self.screen.set_clip(None)
+
+    def draw_ombra(self, game: Game):
+        world = game.world
+        dissolvenze = game.dissolvenze_ombra
+        if self.ombra_world is not world:
+            self.ombra_world = world
+            self.ombra_key = None
+        if not world.ombra and not dissolvenze:
+            return
+
+        tempo = game.season_animation_ms
+        key = (world.terrain_version, world.daylight, tempo // 32 if dissolvenze else None)
+        if self.ombra_key != key:
+            self.ombra_celle.fill((0, 0, 0, 0))
+            colore = (20, 12, 49) if world.daylight else (12, 8, 39)
+            permanente = (*colore, OPACITA_OMBRA)
+            for cella in world.ombra - dissolvenze.keys():
+                self.ombra_celle.set_at(cella, permanente)
+            colori = {fade: (*colore, fade.opacita(tempo)) for fade in set(dissolvenze.values())}
+            for cella, fade in dissolvenze.items():
+                self.ombra_celle.set_at(cella, colori[fade])
+            pygame.transform.scale(self.ombra_celle, MAP_VIEW.size, self.ombra_surface)
+            self.ombra_key = key
+            self.ombra_zoom_key = None
+
+        if game.camera.zoom == ZOOM_MIN:
+            self.screen.blit(self.ombra_surface, MAP_VIEW.topleft)
+            return
+        area = game.camera.area_mappa_visibile()
+        if self.ombra_zoom_key != area:
+            pygame.transform.scale(self.ombra_surface.subsurface(area), MAP_VIEW.size, self.ombra_zoom)
+            self.ombra_zoom_key = area
+        self.screen.blit(self.ombra_zoom, MAP_VIEW.topleft)
 
     def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
         size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
@@ -1044,6 +1200,116 @@ class View:
             self.screen.blit(testo, rect)
         self.screen.set_clip(None)
 
+    def draw_effetti_mappa(self, game: Game):
+        world, camera = game.world, game.camera
+        if not (game.effetti_mappa or world.buchi_neri or world.lava_attiva):
+            return
+        superficie = self.superficie_effetti
+        superficie.set_clip(MAP_VIEW)
+        superficie.fill((0, 0, 0, 0))
+        tempo = game.season_animation_ms
+        lato = CELL * camera.zoom
+        for effetto in game.effetti_mappa:
+            progresso = (tempo - effetto.inizio_ms) / EFFETTI_ISTANTANEI_MS[effetto.nome]
+            if effetto.nome == "terremoto":
+                self.draw_terremoto(effetto, camera, lato, progresso)
+            else:
+                self.draw_detriti_voragine(effetto, camera, lato, tempo)
+        for buco in world.buchi_neri:
+            self.draw_vortice(centro_cella(camera, buco.centro), lato, tempo)
+        for cella in world.lava_attiva:
+            self.draw_lava(centro_cella(camera, cella), lato, tempo)
+        self.screen.blit(superficie, MAP_VIEW.topleft, MAP_VIEW)
+
+    def draw_terremoto(self, effetto: EffettoMappa, camera: Camera, lato: float, progresso: float):
+        superficie = self.superficie_effetti
+        centro = centro_cella(camera, effetto.centro)
+        for i in range(3):
+            onda = progresso - i * 0.14
+            if onda < 0:
+                continue
+            raggio = round(lato * (0.8 + 14 * onda))
+            intensita = round(220 * (1 - progresso) ** 1.4)
+            pygame.draw.circle(superficie, (231, 197, 149, intensita // 3), centro, raggio + 2, 3)
+            pygame.draw.circle(superficie, (255, 227, 181, intensita), centro, raggio, max(1, round(lato / 7)))
+
+        for cella in effetto.celle:
+            x, y = centro_cella(camera, cella)
+            if not MAP_VIEW.inflate(round(16 * lato), round(16 * lato)).collidepoint(x, y):
+                continue
+            for i in range(9):
+                angolo = i * 2.4 + (cella[0] + cella[1]) * 0.3
+                distanza = lato * (0.6 + progresso * (2 + i % 4))
+                px = x + math.cos(angolo) * distanza
+                py = y + math.sin(angolo) * distanza * 0.6 - lato * progresso
+                raggio = max(1, round(lato * (0.22 + 0.55 * progresso + 0.06 * (i % 3))))
+                polvere = (164 + i * 7, 126 + i * 5, 95 + i * 3, round(165 * (1 - progresso)))
+                pygame.draw.circle(superficie, polvere, (px, py), raggio)
+
+    def draw_detriti_voragine(self, effetto: EffettoMappa, camera: Camera, lato: float, tempo: int):
+        superficie = self.superficie_effetti
+        durata_detriti = EFFETTI_ISTANTANEI_MS["voragine"] - APERTURA_VORAGINE_MS
+        fronte = effetto.fronte_voragine(tempo)
+        precedente = effetto.fronte_voragine(tempo - durata_detriti)
+        celle = effetto.celle[precedente:fronte]
+        distanza_campionamento = max(1, len(celle) // 180)
+        for i in range(0, len(celle), distanza_campionamento):
+            cella = celle[i]
+            x, y = centro_cella(camera, cella)
+            if not MAP_VIEW.inflate(round(lato * 4), round(lato * 4)).collidepoint(x, y):
+                continue
+            emersione = APERTURA_VORAGINE_MS * (precedente + i) / len(effetto.celle)
+            eta = min(1, (tempo - effetto.inizio_ms - emersione) / durata_detriti)
+            for j in range(3):
+                verso = -1 if (cella[0] + cella[1] + j) % 2 else 1
+                px = x + verso * lato * (0.14 + eta * (0.4 + j * 0.22))
+                py = y + lato * (2.1 * eta ** 2 - (0.8 + j * 0.16) * eta)
+                raggio = max(1, round(lato * (0.13 + j * 0.035)))
+                pygame.draw.circle(superficie, (219, 171, 130, round(245 * (1 - eta))), (px, py), raggio)
+
+    def draw_vortice(self, centro: tuple[int, int], lato: float, tempo: int):
+        if not MAP_VIEW.inflate(round(lato * 7), round(lato * 7)).collidepoint(centro):
+            return
+        superficie = self.superficie_effetti
+        x, y = centro
+        rotazione = tempo / 390
+        pygame.draw.circle(superficie, (107, 46, 160, 42), centro, round(lato * 2.7))
+        pygame.draw.circle(superficie, (106, 49, 175, 102), centro, round(lato * 1.7))
+        for braccio in range(3):
+            punti = []
+            for segmento in range(18):
+                t = segmento / 17
+                angolo = rotazione + braccio * math.tau / 3 - 3.8 * t
+                distanza = lato * (0.65 + 2.05 * t)
+                punti.append((x + math.cos(angolo) * distanza, y + math.sin(angolo) * distanza))
+            pygame.draw.lines(superficie, (194, 113, 255, 180), False, punti, max(1, round(lato / 6)))
+            for i in range(4):
+                orbita = (i / 4 - tempo / 1050 + braccio / 12) % 1
+                px, py = punti[round(orbita * (len(punti) - 1))]
+                pygame.draw.circle(superficie, (244, 205, 255, 232), (px, py), max(1, round(lato / 8)))
+        pygame.draw.circle(superficie, (225, 160, 255, 245), centro, round(lato * 0.84))
+        pygame.draw.circle(superficie, (13, 7, 24), centro, round(lato * 0.61))
+
+    def draw_lava(self, centro: tuple[int, int], lato: float, tempo: int):
+        if not MAP_VIEW.inflate(round(lato * 5), round(lato * 5)).collidepoint(centro):
+            return
+        superficie = self.superficie_effetti
+        x, y = centro
+        pulsazione = 0.5 + 0.5 * math.sin(tempo / 100 + x + y)
+        pygame.draw.circle(superficie, (252, 67, 25, 50), centro, round(lato * (1.55 + 0.3 * pulsazione)))
+        pygame.draw.circle(superficie, (255, 104, 32, 113), centro, round(lato * (0.85 + 0.2 * pulsazione)))
+        bordo = pygame.Rect(0, 0, round(lato), round(lato))
+        bordo.center = centro
+        pygame.draw.rect(superficie, (203, 54, 29), bordo, border_radius=max(1, round(lato / 4)))
+        nucleo = bordo.inflate(-round(lato / 3), -round(lato / 3))
+        pygame.draw.ellipse(superficie, (255, round(172 + 57 * pulsazione), 64), nucleo)
+        for i in range(5):
+            salita = (tempo / (440 + 43 * i) + i / 5) % 1
+            sx = x + math.sin(i * 2.4) * lato * salita
+            sy = y - lato * (0.35 + salita * (1 + i % 3 * 0.25))
+            pygame.draw.circle(superficie, (255, 209, 94, round(255 * (1 - salita))),
+                               (sx, sy), max(1, round(lato * 0.12)))
+
     def draw_varchi(self, game: Game):
         self.screen.set_clip(MAP_VIEW)
         lato = max(2, round(CELL * game.camera.zoom))
@@ -1052,12 +1318,6 @@ class View:
             x, y = cella
             return tuple(map(round, game.camera.map_to_screen((x + 0.5) * CELL, (y + 0.5) * CELL)))
 
-        for cella in game.world.lava_attiva:
-            pygame.draw.circle(self.screen, "#ff6d35", centro(cella), max(1, lato // 2))
-        for buco in game.world.buchi_neri:
-            punto = centro(buco.centro)
-            pygame.draw.circle(self.screen, "#ca87ea", punto, lato)
-            pygame.draw.circle(self.screen, "#141022", punto, max(1, lato - 2))
         coppie = ((a, b) for a, b in game.world.portali.items() if a < b)
         colori = ("#63ecff", "#ffae6f", "#e7a6ff", "#9cf597")
         for i, coppia in enumerate(coppie):
@@ -1270,6 +1530,8 @@ class View:
     def draw(self, game: Game, fullscreen: bool):
         self.screen.fill(BACKGROUND)
         self.draw_terrain(game.world, game.camera)
+        self.draw_voragine_in_apertura(game)
+        self.draw_ombra(game)
         map_clip = MAP_VIEW.copy()
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
@@ -1281,6 +1543,7 @@ class View:
         self.screen.set_clip(None)
         avanzamento = min(1, game.elapsed_ms / game.tick_ms)
         self.draw_eventi_divini(game.world, game.camera, game.season_animation_ms, avanzamento)
+        self.draw_effetti_mappa(game)
         self.draw_varchi(game)
         self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)

@@ -23,12 +23,14 @@ Se world.py le usa, deve importarle dentro il metodo (import locale),
 perché azioni.py importa già world.py.
 """
 from collections import deque
+from copy import deepcopy
 from functools import lru_cache
 
-from strumenti import STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
+from strumenti import POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
 from world import (
     GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
-    WINTER_HUNGER_PER_TICK, DeathCause, ImpattoMeteora, MeteoraInVolo, Terrain, Tornado, TrattoTornado, World,
+    WINTER_HUNGER_PER_TICK, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
+    Terrain, Tornado, TrattoTornado, World,
 )
 from world import REGIONS as REGIONI
 
@@ -83,15 +85,14 @@ def _cambia_terreno(world, celle, da, a):
 # ---------------------------------------------------------------- gli strumenti
 def ripristina_erba(world, regione):
     """L'erba bassa della regione torna alta."""
-    n = _cambia_terreno(world, celle_di(regione, world.width), Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
+    celle = (cella for cella in celle_di(regione, world.width) if cella not in world.ombra)
+    n = _cambia_terreno(world, celle, Terrain.SHORT_GRASS, Terrain.TALL_GRASS)
     return {"messaggio": f"{n} celle tornano erba ({regione})", "celle": n}
 
 
-def cambia_meteo(world, evento, regione):
-    """Il meteo dura WEATHER_DAYS giorni (5) dal comando, poi la regione torna
-    normale (World.expire_weather). Un nuovo comando fa ripartire i 5 giorni;
-    "normale" toglie subito il meteo."""
-    ultimo_passo = world.tick + WEATHER_DAYS * TICKS_PER_DAY
+def cambia_meteo(world, evento, regione, durata_giorni=WEATHER_DAYS):
+    """Imposta il meteo fino alla scadenza. Normale lo ripristina subito."""
+    ultimo_passo = world.tick + durata_giorni * TICKS_PER_DAY
     for r in REGIONI:
         if regione in ("tutto", r):
             world.meteo[r] = evento
@@ -99,7 +100,7 @@ def cambia_meteo(world, evento, regione):
                 world.meteo_fine.pop(r, None)
             else:
                 world.meteo_fine[r] = ultimo_passo
-    durata = "" if evento == "normale" else f" per {WEATHER_DAYS} giorni"
+    durata = "" if evento == "normale" else f" per {durata_giorni} giorni"
     return {"messaggio": f"meteo {evento}{durata} ({regione})"}
 
 
@@ -238,7 +239,7 @@ def ricrescita_concime(world):
     for r in attive:
         p = PROBABILITA_CONCIME * _peso_regione(world, r)
         for x, y in celle_di(r, world.width):
-            if world.tiles[y][x] is Terrain.SHORT_GRASS and world.rng.random() < p:
+            if world.tiles[y][x] is Terrain.SHORT_GRASS and (x, y) not in world.ombra and world.rng.random() < p:
                 world.tiles[y][x] = Terrain.TALL_GRASS
                 n += 1
     if n:
@@ -275,7 +276,7 @@ def scava_tane(world, regione):
         ordine = world.rng.sample(centri, len(centri))
     for cx, cy in ordine:
         celle = [(cx + dx, cy + dy) for dx, dy in cerchio]
-        if all(world.tiles[y][x] not in (Terrain.WATER, Terrain.MOUNTAIN)
+        if all(world.tiles[y][x] not in (Terrain.WATER, Terrain.MOUNTAIN, Terrain.CHASM)
                and (x, y) not in world.tane for x, y in celle):
             break
     else:
@@ -319,8 +320,8 @@ def _distanza_quadrata(a, b):
     return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
 
 
-def _bersagli(world, regione, bersaglio):
-    celle = celle_di(regione, world.width)
+def _bersagli(world, regione, bersaglio, area_limite=None):
+    celle = celle_di(regione, world.width) if area_limite is None else sorted(area_limite)
     x = round(sum(x for x, _ in celle) / len(celle))
     y = round(sum(y for _, y in celle) / len(celle))
     if bersaglio.startswith("bordo_"):
@@ -330,7 +331,8 @@ def _bersagli(world, regione, bersaglio):
         if dy:
             y = (min if dy < 0 else max)(cy for _, cy in celle)
     elif bersaglio == "vicino_ai_conigli":
-        conigli = [c.position for c in world.rabbits if regione_di(*c.position, world.width) == regione]
+        ammesse = set(celle)
+        conigli = [c.position for c in world.rabbits if c.position in ammesse]
         if conigli:
             x = round(sum(cx for cx, _ in conigli) / len(conigli))
             y = round(sum(cy for _, cy in conigli) / len(conigli))
@@ -357,11 +359,21 @@ def _cambia_tile_evento(world, cella, tile):
         world.acqua_iniziale_alterata.add(cella)
 
 
+def _fascia_tornado(world, x, y, dx, dy, larghezza, ferma_al_lago, area_limite=None):
+    inizio = -(larghezza // 2)
+    fascia = {(x - dy * d, y + dx * d) for d in range(inizio, inizio + larghezza)
+              if world.in_bounds(x - dy * d, y + dx * d)}
+    if area_limite is not None:
+        fascia.intersection_update(area_limite)
+    if ferma_al_lago and any(world.tiles[cy][cx] in ACQUA_E_GHIACCIO for cx, cy in fascia):
+        return set()
+    return fascia
+
+
 def _passo_tornado(world, vortice):
     """Applica tutte le sezioni attraversate nel tick, senza saltare celle."""
     morti = 0
     dx, dy = vortice.direzione
-    inizio = -(vortice.larghezza // 2)
     # Le fasce di larghezza pari sono centrate a metà tra due celle.
     decentramento = 0.5 if vortice.larghezza % 2 == 0 else 0
     centro_x, centro_y = 0.5 + dy * decentramento, 0.5 - dx * decentramento
@@ -371,10 +383,9 @@ def _passo_tornado(world, vortice):
         if not world.in_bounds(vortice.x, vortice.y):
             vortice.tick_rimasti = 0
             break
-        fascia = {(vortice.x - dy * d, vortice.y + dx * d)
-                  for d in range(inizio, inizio + vortice.larghezza)}
-        fascia = {cella for cella in fascia if world.in_bounds(*cella)}
-        if vortice.ferma_al_lago and any(world.tiles[y][x] in ACQUA_E_GHIACCIO for x, y in fascia):
+        fascia = _fascia_tornado(world, vortice.x, vortice.y, dx, dy, vortice.larghezza,
+                                 vortice.ferma_al_lago, vortice.area_limite)
+        if not fascia:
             vortice.tick_rimasti = 0
             break
         for x, y in fascia - vortice.celle_colpite:
@@ -396,9 +407,10 @@ def _passo_tornado(world, vortice):
     return morti
 
 
-def tornado(world, regione, direzione, partenza, larghezza, durata_tick, ferma_al_lago, cella=None):
-    x, y = cella if cella is not None else _bersagli(world, regione, partenza)[0]
-    vortice = Tornado(x, y, VERSI[direzione], larghezza, durata_tick, ferma_al_lago)
+def tornado(world, regione, direzione, partenza, larghezza, durata_tick, ferma_al_lago,
+            cella=None, area_limite=None):
+    x, y = cella if cella is not None else _bersagli(world, regione, partenza, area_limite)[0]
+    vortice = Tornado(x, y, VERSI[direzione], larghezza, durata_tick, ferma_al_lago, area_limite=area_limite)
     morti = _passo_tornado(world, vortice)
     if not vortice.celle_colpite:
         raise ValueError("Il vortice tocca già il lago alla partenza. Scegli un altro punto.")
@@ -430,9 +442,15 @@ def _accendi(world, celle, durata_tick):
             world.fuoco_fine[x, y] = max(fine, world.fuoco_fine.get((x, y), 0))
 
 
-def fuoco(world, regione, bersaglio, forma, direzione, raggio, durata_tick, risparmia_riva, cella=None):
+def _area_fuoco(world, regione, bersaglio, forma, direzione, raggio, risparmia_riva,
+                cella=None, area_limite=None):
     protette = _celle_vicine_all_acqua(world) if risparmia_riva else set()
     ostacoli = (Terrain.WATER, Terrain.MOUNTAIN)
+    if area_limite is not None:
+        colpite = {(x, y) for x, y in area_limite - protette if world.tiles[y][x] not in ostacoli}
+        if not colpite:
+            raise ValueError("Non ci sono celle da incendiare nell'area indicata.")
+        return colpite, {(x, y) for x, y in colpite if world.tiles[y][x] is not Terrain.ICE}
     if cella is None:
         bersagli = _bersagli(world, regione, bersaglio)
         ammesse = set(bersagli) - protette
@@ -469,11 +487,22 @@ def fuoco(world, regione, bersaglio, forma, direzione, raggio, durata_tick, risp
             if vicino in limite and vicino not in visitate:
                 visitate.add(vicino)
                 fronte.append(vicino)
+    return colpite, fiamme
+
+
+def fuoco(world, regione, bersaglio, forma, direzione, raggio, durata_tick, risparmia_riva,
+          cella=None, area_limite=None):
+    colpite, fiamme = _area_fuoco(world, regione, bersaglio, forma, direzione, raggio, risparmia_riva,
+                                 cella, area_limite)
     _accendi(world, colpite, durata_tick)
     morti = colpisci_conigli(world, fiamme, DeathCause.FIRE)
     riva = ", riva risparmiata" if risparmia_riva else ""
-    dettaglio = f" verso {direzione}" if forma == "striscia" else ""
-    return f"Fuoco a {regione}, {forma}{dettaglio}, raggio {raggio}, {durata_tick} tick{riva}. Morti: {morti}."
+    if area_limite is not None:
+        dettaglio = f"{len(colpite)} celle"
+    else:
+        orientamento = f" verso {direzione}" if forma == "striscia" else ""
+        dettaglio = f"{forma}{orientamento}, raggio {raggio}"
+    return f"Fuoco a {regione}, {dettaglio}, {durata_tick} tick{riva}. Morti: {morti}."
 
 
 @lru_cache(maxsize=8)
@@ -493,11 +522,11 @@ def _diametro_massimo_meteora(world, x, y):
     return min(2 * spazio_prima + 2, 2 * spazio_dopo + 1)
 
 
-def meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_tick, evita_acqua,
-            diametro=None, cella=None):
+def _pianifica_meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_tick, evita_acqua,
+                       diametro=None, cella=None, area_limite=None):
     if diametro is None:
         diametro = 2 * raggio + 1
-    if cella is not None:
+    if cella is not None and area_limite is None:
         x, y = cella
         massimo = _diametro_massimo_meteora(world, x, y)
         if diametro > massimo:
@@ -508,7 +537,7 @@ def meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_t
         raise ValueError(f"Un diametro di {diametro} tile supera la mappa. "
                          f"Il diametro massimo sulla mappa è {massimo} tile.")
     if cella is None:
-        bersagli = _bersagli(world, regione, bersaglio)
+        bersagli = _bersagli(world, regione, bersaglio, area_limite)
     elif numero == 1:
         bersagli = [cella]
     else:
@@ -517,26 +546,43 @@ def meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_t
     offset = _offset_impatto_meteora(diametro)
     centri, pianificate = [], []
     for x, y in bersagli:
-        if diametro > _diametro_massimo_meteora(world, x, y):
+        if area_limite is None and diametro > _diametro_massimo_meteora(world, x, y):
             continue
         if world.tiles[y][x] is Terrain.MOUNTAIN:
             continue
         if any(_distanza_quadrata((x, y), altro) < distanza_minima ** 2 for altro in centri):
             continue
-        if evita_acqua and any(world.tiles[y + dy][x + dx] in ACQUA_E_GHIACCIO for dx, dy in offset):
+        area = {(x + dx, y + dy) for dx, dy in offset}
+        if area_limite is not None:
+            area.intersection_update(area_limite)
+        if evita_acqua and any(world.tiles[cy][cx] in ACQUA_E_GHIACCIO for cx, cy in area):
             if (x, y) == cella:
                 raise ValueError(f"L'impatto centrato in ({x}, {y}) tocca acqua o ghiaccio.")
             continue
-        area = {(x + dx, y + dy) for dx, dy in offset}
         centri.append((x, y))
         pianificate.append(MeteoraInVolo(ImpattoMeteora(x, y, diametro), area, durata_tick, evita_acqua))
         if len(centri) == numero:
             break
     if len(centri) != numero:
         raise ValueError(f"Non trovo spazio per {numero} impatti: riduci il diametro o la distanza minima.")
+    return pianificate
+
+
+def meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_tick, evita_acqua,
+            diametro=None, cella=None, area_limite=None):
+    pianificate = _pianifica_meteore(world, regione, bersaglio, numero, raggio, distanza_minima, durata_tick,
+                                   evita_acqua, diametro, cella, area_limite)
     world.meteore_in_volo.extend(pianificate)
+    diametro = pianificate[0].impatto.diametro
     return (f"Meteore in arrivo a {regione}: {numero}, diametro {diametro} tile, "
             f"distanza minima {distanza_minima}, fuoco {durata_tick} tick.")
+
+
+def meteora_globale(world, durata_tick, evita_acqua):
+    centro = ImpattoMeteora((world.width - 1) // 2, (world.height - 1) // 2, world.width)
+    area = {(x, y) for y in range(world.height) for x in range(world.width)}
+    world.meteore_in_volo.append(MeteoraInVolo(centro, area, durata_tick, evita_acqua))
+    return f"Meteora globale in arrivo: {world.width} × {world.height} tile."
 
 
 def aggiorna_meteore(world, elapsed_ms):
@@ -558,7 +604,8 @@ def aggiorna_meteore(world, elapsed_ms):
         world.impatti_meteore.update(area)
         world.centri_meteore.append(meteora.impatto)
         morti = (morti or 0) + colpisci_conigli(world, area, DeathCause.METEOR)
-        _accendi(world, area, meteora.durata_fuoco)
+        if meteora.durata_fuoco:
+            _accendi(world, area, meteora.durata_fuoco)
     world.meteore_in_volo = ancora_in_volo
     return morti
 
@@ -566,26 +613,50 @@ def aggiorna_meteore(world, elapsed_ms):
 GRAVITA_EPIDEMIA = {"lieve": 0.2, "media": 0.5, "grave": 0.75}
 
 
-def _ondata_epidemia(world, regione, gravita, risparmia_letargo):
-    colpite = {c.position for c in world.rabbits
-               if regione_di(*c.position, world.width) == regione
-               and not (risparmia_letargo and in_letargo(world, c))
-               and world.rng.random() < GRAVITA_EPIDEMIA[gravita]}
-    morti = colpisci_conigli(world, colpite, DeathCause.EPIDEMIC)
-    world.ultima_ondata = (world.tick, regione, morti)
-    return morti
+def _ondata_epidemia(world, ondata):
+    area = ondata.area_limite
+    if area is None:
+        area = set(celle_di(ondata.regione, world.width))
+    colpiti = [c for c in world.rabbits
+               if c.position in area
+               and not (ondata.risparmia_letargo and in_letargo(world, c))
+               and world.rng.random() < GRAVITA_EPIDEMIA[ondata.gravita]]
+    if ondata.effetto == "letale":
+        esito = colpisci_conigli(world, {c.position for c in colpiti}, DeathCause.EPIDEMIC)
+    else:
+        fine = ondata.tick + ondata.durata_tick
+        for coniglio in colpiti:
+            if ondata.effetto == "disorientamento":
+                coniglio.disorientato_fino = max(coniglio.disorientato_fino, fine)
+            else:
+                coniglio.inappetente_fino = max(coniglio.inappetente_fino, fine)
+        esito = len(colpiti)
+    world.ultima_ondata = (world.tick, ondata.regione, esito)
+    world.ultimo_effetto_epidemia = ondata.effetto
+    return esito
 
 
-def epidemia(world, regione, gravita, ondate, risparmia_letargo):
-    world.ondate_epidemia.extend((world.tick + i * TICKS_PER_DAY, regione, gravita, risparmia_letargo)
-                                 for i in range(1, ondate))
-    morti = _ondata_epidemia(world, regione, gravita, risparmia_letargo)
+def epidemia(world, regione, gravita, ondate, risparmia_letargo, area_limite=None,
+             effetto="letale", durata_tick=8):
+    world.ondate_epidemia.extend(
+        OndataEpidemia(world.tick + i * TICKS_PER_DAY, regione, gravita, risparmia_letargo,
+                       area_limite, effetto, durata_tick)
+        for i in range(1, ondate)
+    )
+    prima = OndataEpidemia(world.tick + 1, regione, gravita, risparmia_letargo, area_limite, effetto, durata_tick)
+    colpiti = _ondata_epidemia(world, prima)
     letargo = ", letargo risparmiato" if risparmia_letargo else ""
-    return f"Epidemia {gravita} a {regione}, ondate: {ondate}{letargo}. Morti alla prima: {morti}."
+    label = "Morti" if effetto == "letale" else "Contagiati"
+    return f"Epidemia {gravita} ({effetto}) a {regione}, ondate: {ondate}{letargo}. {label} alla prima: {colpiti}."
 
 
-def ghiaccio(world, regione, bersaglio, porzione, durata_giorni, massimo_celle, cella=None):
-    if cella is None:
+def _area_ghiaccio(world, regione, bersaglio, porzione, massimo_celle, cella=None, area_limite=None):
+    if area_limite is not None:
+        bacino = {(x, y) for x, y in area_limite if world.tiles[y][x] in ACQUA_E_GHIACCIO}
+        if not bacino:
+            raise ValueError(f"Non c'è acqua a {regione} da congelare.")
+        centro = _bersagli(world, regione, bersaglio, bacino)[0]
+    elif cella is None:
         bersagli = _bersagli(world, regione, bersaglio)
         centro = next(((x, y) for x, y in bersagli if world.tiles[y][x] in ACQUA_E_GHIACCIO), None)
         if centro is None:
@@ -594,19 +665,25 @@ def ghiaccio(world, regione, bersaglio, porzione, durata_giorni, massimo_celle, 
         x, y = centro = cella
         if world.tiles[y][x] not in ACQUA_E_GHIACCIO:
             raise ValueError(f"La cella ({x}, {y}) non appartiene a uno specchio d'acqua.")
-    bacino = {centro}
-    fronte = deque([centro])
-    while fronte:
-        for x, y in _vicini(fronte.popleft()):
-            if world.in_bounds(x, y) and (x, y) not in bacino and world.tiles[y][x] in ACQUA_E_GHIACCIO:
-                bacino.add((x, y))
-                fronte.append((x, y))
+    if area_limite is None:
+        bacino = {centro}
+        fronte = deque([centro])
+        while fronte:
+            for x, y in _vicini(fronte.popleft()):
+                if world.in_bounds(x, y) and (x, y) not in bacino and world.tiles[y][x] in ACQUA_E_GHIACCIO:
+                    bacino.add((x, y))
+                    fronte.append((x, y))
     if porzione != "tutto":
         dx, dy = VERSI[porzione]
         proiezioni = [dx * x + dy * y for x, y in bacino]
         mezzo = (min(proiezioni) + max(proiezioni)) / 2
         bacino = {(x, y) for x, y in bacino if dx * x + dy * y >= mezzo}
-    area = sorted(bacino, key=lambda cella: (_distanza_quadrata(centro, cella), cella))[:massimo_celle]
+    return sorted(bacino, key=lambda cella: (_distanza_quadrata(centro, cella), cella))[:massimo_celle]
+
+
+def ghiaccio(world, regione, bersaglio, porzione, durata_giorni, massimo_celle, cella=None,
+             area_limite=None):
+    area = _area_ghiaccio(world, regione, bersaglio, porzione, massimo_celle, cella, area_limite)
     fine = world.tick + durata_giorni * TICKS_PER_DAY
     for cella in area:
         _cambia_tile_evento(world, cella, Terrain.ICE)
@@ -618,31 +695,340 @@ EVENTI_DIVINI = {"tornado": tornado, "fuoco": fuoco, "meteore": meteore,
                  "epidemia": epidemia, "ghiaccio": ghiaccio}
 
 
-def esegui_comando_divino(world, chiamata):
+def _area_rimozione_erba(world, regione, raggio, cella, area_limite=None):
+    if area_limite is not None:
+        return area_limite
+    if regione == "tutto":
+        return celle_di(regione, world.width)
+    centro = cella if cella is not None else _bersagli(world, regione, "centro")[0]
+    return [punto for punto in _cerchio(centro, raggio) if world.in_bounds(*punto)]
+
+
+def rimuovi_erba(world, regione, raggio, cella=None, area_limite=None):
+    area = _area_rimozione_erba(world, regione, raggio, cella, area_limite)
+    rimosse = sum(_cambia_terreno(world, area, terreno, Terrain.BARREN)
+                  for terreno in (Terrain.SHORT_GRASS, Terrain.TALL_GRASS))
+    return f"Erba rimossa da {rimosse} celle ({regione})."
+
+
+def siccita(world, regione, area_limite=None):
+    if area_limite is None:
+        return cambia_meteo(world, "siccita", regione)["messaggio"]
+    fine = world.tick + WEATHER_DAYS * TICKS_PER_DAY
+    world.siccita_fine.update(dict.fromkeys(area_limite, fine))
+    return f"Siccità per {WEATHER_DAYS} giorni su {len(area_limite)} celle."
+
+
+def _area_nuovo_evento(world, nome, p):
+    regione = p["regione"]
+    cella = p.get("cella")
+    limite = p.get("area_limite")
+    if nome in ("lava", "buco_nero", "voragine"):
+        candidati = (cella,) if cella is not None else _bersagli(
+            world, regione, p.get("partenza", p.get("bersaglio", "centro")), limite
+        )
+        centro = candidati[0]
+        if nome == "buco_nero":
+            centro = next((punto for punto in candidati if world.is_free(*punto, frozenset())), None)
+            if centro is None:
+                raise ValueError("Il nucleo del buco nero deve essere su una cella percorribile.")
+            area = _cerchio(centro, p["raggio"])
+        elif nome == "voragine" and limite is not None:
+            area = limite
+        else:
+            dx, dy = VERSI[p["direzione"]]
+            lunghezza = p["durata_tick"] if nome == "lava" else p["lunghezza"]
+            x, y = centro
+            if nome == "lava":
+                while world.in_bounds(x, y) and world.tiles[y][x] is Terrain.MOUNTAIN:
+                    x, y = x + dx, y + dy
+            area = [(x + i * dx, y + i * dy) for i in range(lunghezza)]
+        area = tuple(c for c in area if world.in_bounds(*c) and (limite is None or c in limite))
+        if nome == "lava":
+            ostacolo = next((i for i, (x, y) in enumerate(area) if world.tiles[y][x] is Terrain.MOUNTAIN),
+                            len(area))
+            area = area[:ostacolo]
+            if not area:
+                raise ValueError("La lava non ha celle percorribili nella direzione indicata.")
+        if nome == "voragine":
+            area = tuple((x, y) for x, y in area if world.is_free(x, y, frozenset()))
+        return centro, area
+    if limite is not None:
+        return None, limite
+    raggio = p.get("raggio")
+    if raggio is None and nome == "distruggi_carote" and p["bersaglio"] != "centro":
+        raggio = RAGGIO_RIVA
+    if raggio is not None:
+        centro = cella or _bersagli(world, regione, p.get("bersaglio", "centro"))[0]
+        return centro, tuple(c for c in _cerchio(centro, raggio) if world.in_bounds(*c))
+    return cella, (cella,) if cella is not None else celle_di(regione, world.width)
+
+
+def _tane_colpite(world, area):
+    bersaglio = set(area)
+    centri = []
+    celle_colpite = world.tane & bersaglio
+    for centro in getattr(world, "tane_centri", ()):
+        celle_tana = _cerchio(centro, RAGGIO_TANA)
+        if celle_tana & bersaglio:
+            centri.append(centro)
+            celle_colpite.update(celle_tana & world.tane)
+    return centri, celle_colpite
+
+
+def _crolla_tane(world, area):
+    centri, celle = _tane_colpite(world, area)
+    world.tane.difference_update(celle)
+    if centri:
+        world.tane_centri = [cella for cella in world.tane_centri if cella not in centri]
+    return len(centri), len(celle)
+
+
+def collega_portali(world, primo, secondo):
+    if world.finished:
+        raise ValueError("La colonia è estinta. Premi F5 per ricominciare.")
+    if primo == secondo:
+        raise ValueError("Scegli una cella diversa per il secondo portale.")
+    for cella in (primo, secondo):
+        valida_cella_portale(world, cella)
+    world.portali.update({primo: secondo, secondo: primo})
+
+
+def valida_cella_portale(world, cella):
+    if cella in world.portali or not world.is_free(*cella, frozenset()):
+        raise ValueError("Scegli una cella percorribile senza portali.")
+
+
+def _applica_nuovo_evento(world, nome, p):
+    centro, area = _area_nuovo_evento(world, nome, p)
+    if nome == "distruggi_carote":
+        distrutte = world.carote.intersection(area)
+        world.carote.difference_update(distrutte)
+        return f"Carote distrutte: {len(distrutte)}."
+    if nome == "terremoto":
+        tane, celle = _crolla_tane(world, area)
+        return f"Terremoto: {tane} tane crollate, {celle} celle di riparo perse."
+    if nome == "ombra_permanente":
+        if p["attiva"]:
+            world.ombra.update(area)
+        else:
+            world.ombra.difference_update(area)
+        world.terrain_version += 1
+        return f"Ombra {'attivata' if p['attiva'] else 'revocata'} su {len(area)} celle."
+    if nome == "voragine":
+        for cella in area:
+            _cambia_tile_evento(world, cella, Terrain.CHASM)
+        world.carote.difference_update(area)
+        _crolla_tane(world, area)
+        morti = colpisci_conigli(world, area, DeathCause.CHASM)
+        return f"Voragine su {len(area)} celle. Morti: {morti}."
+    if nome == "buco_nero":
+        world.buchi_neri.append(BucoNero(centro, frozenset(area), world.tick + p["durata_tick"]))
+        return f"Buco nero aperto in {centro} per {p['durata_tick']} tick."
+    world.colate.append(deque(area))
+    return f"Colata di lava in arrivo: {len(area)} celle verso {p['direzione']}."
+
+
+NUOVI_EVENTI = {"distruggi_carote", "terremoto", "ombra_permanente", "voragine", "buco_nero", "lava"}
+
+
+def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
+    nome, args = chiamata["tool"], chiamata["args"]
+    if nome not in (POTERI_SFIDA if poteri_distruttivi else EVENTI_DIVINI):
+        raise ValueError(f"Strumento sconosciuto: {nome}.")
+    globale = False
+    if poteri_distruttivi and isinstance(args, dict):
+        globale = nome == "meteore" and "x_fine" not in args and (
+            args.get("diametro") == world.width
+            or (args.get("regione") == "tutto" and args.get("numero", 1) == 1
+                and not args.keys() & {"x", "diametro", "raggio"})
+        )
+        if globale:
+            # Un impatto globale ha già un centro e una sola area bersaglio.
+            args = {**args, "regione": "tutto"}
+            args.pop("raggio", None)
+            args.pop("distanza_minima", None)
+        elif nome == "rimuovi_erba" and args.get("regione") == "tutto":
+            args = {arg: valore for arg, valore in args.items() if arg != "raggio"}
+    parametri = parametri_evento(nome, args, poteri_distruttivi)
+    if nome in ("portale", "cambia_meteo"):
+        return parametri, False, None
+    x, y = parametri.pop("x"), parametri.pop("y")
+    x_fine, y_fine = parametri.pop("x_fine", None), parametri.pop("y_fine", None)
+    cella = None
+    if x is not None:
+        if not world.in_bounds(x, y):
+            raise ValueError(f"La cella ({x}, {y}) è fuori dalla mappa.")
+        cella = (x, y)
+        if not globale and x_fine is None:
+            parametri["regione"] = regione_di(x, y, world.width)
+            if nome not in ("epidemia", "siccita"):
+                parametri["cella"] = cella
+    if x_fine is not None:
+        if not world.in_bounds(x_fine, y_fine):
+            raise ValueError(f"La cella ({x_fine}, {y_fine}) è fuori dalla mappa.")
+        area = frozenset((cx, cy) for cy in range(min(y, y_fine), max(y, y_fine) + 1)
+                         for cx in range(min(x, x_fine), max(x, x_fine) + 1))
+        parametri.update(regione="area selezionata", area_limite=area)
+    elif poteri_distruttivi and cella is not None and not globale and nome not in NUOVI_EVENTI:
+        estensione = {"fuoco": {"raggio", "forma"}, "meteore": {"raggio", "diametro", "numero"},
+                      "tornado": {"larghezza", "durata_tick"}, "rimuovi_erba": {"raggio"}}
+        if not args.keys() & estensione.get(nome, set()):
+            parametri["area_limite"] = frozenset((cella,))
+            if nome == "meteore":
+                parametri["diametro"] = 1
+    elif poteri_distruttivi and parametri["regione"] == "tutto" and (
+            nome == "ghiaccio" or (nome == "fuoco" and not args.keys() & {"raggio", "forma"})):
+        parametri["area_limite"] = frozenset(celle_di("tutto", world.width))
+    if nome == "tornado" and poteri_distruttivi and (x_fine is not None or parametri["regione"] == "tutto"):
+        sx, dx = sorted((x, x_fine)) if x_fine is not None else (0, world.width - 1)
+        alto, basso = sorted((y, y_fine)) if y_fine is not None else (0, world.height - 1)
+        vx, vy = VERSI[parametri["direzione"]]
+        larghezza, altezza = dx - sx + 1, basso - alto + 1
+        viaggio, fascia = (larghezza, altezza) if vx else (altezza, larghezza)
+        if "larghezza" not in args:
+            parametri["larghezza"] = fascia
+        if "durata_tick" not in args:
+            parametri["durata_tick"] = (viaggio + VELOCITA_TORNADO - 1) // VELOCITA_TORNADO
+        if "partenza" not in args and "cella" not in parametri:
+            if vx:
+                parametri["cella"] = (sx if vx > 0 else dx, alto + (altezza - int(vx < 0)) // 2)
+            else:
+                parametri["cella"] = (sx + (larghezza - int(vy > 0)) // 2, alto if vy > 0 else basso)
+    if globale and parametri["numero"] != 1:
+        raise ValueError("Per un impatto globale indica una sola meteora.")
+    return parametri, globale, cella
+
+
+def anteprima_comandi_divini(world, chiamate):
+    """Unione delle celle bersaglio, secondo lo stato attuale del mondo."""
+    if len(chiamate) > 1:
+        world = deepcopy(world)  # I comandi precedenti possono spostare i bersagli di quelli successivi.
+    area = set()
+    for i, chiamata in enumerate(chiamate):
+        nome = chiamata["tool"]
+        p, globale, cella = _parametri_comando_divino(world, chiamata, True)
+        if nome == "portale":
+            continue
+        regione = p["regione"]
+        area_limite = p.get("area_limite")
+        if nome in NUOVI_EVENTI:
+            _, celle = _area_nuovo_evento(world, nome, p)
+            area.update(celle)
+            if nome in ("terremoto", "voragine"):
+                area.update(_tane_colpite(world, celle)[1])
+        elif globale or nome in ("epidemia", "siccita", "cambia_meteo"):
+            area.update(celle_di(regione, world.width) if area_limite is None else area_limite)
+        elif nome == "meteore":
+            for meteora in _pianifica_meteore(world, **p):
+                area.update(meteora.area)
+        elif nome == "rimuovi_erba":
+            area.update(_area_rimozione_erba(world, regione, p["raggio"], cella, area_limite))
+        elif nome == "fuoco":
+            p.pop("durata_tick")
+            colpite, _ = _area_fuoco(world, **p)
+            area.update(colpite)
+        elif nome == "ghiaccio":
+            p.pop("durata_giorni")
+            area.update(_area_ghiaccio(world, **p))
+        elif nome == "tornado":
+            x, y = p.get("cella") or _bersagli(world, regione, p["partenza"], area_limite)[0]
+            dx, dy = VERSI[p["direzione"]]
+            for _ in range(p["durata_tick"] * VELOCITA_TORNADO):
+                if not world.in_bounds(x, y):
+                    break
+                fascia = _fascia_tornado(world, x, y, dx, dy, p["larghezza"], p["ferma_al_lago"], area_limite)
+                if not fascia:
+                    break
+                area.update(fascia)
+                x, y = x + dx, y + dy
+        if i < len(chiamate) - 1:
+            esito = esegui_comando_divino(world, chiamata, poteri_distruttivi=True)
+            if not esito["eseguita"]:
+                raise ValueError(esito["messaggio"])
+            if world.finished:
+                break
+    return area
+
+
+def esegui_comando_divino(world, chiamata, *, poteri_distruttivi=False):
     nome = chiamata["tool"]
-    if nome not in EVENTI_DIVINI:
+    if not poteri_distruttivi and nome not in EVENTI_DIVINI:
         return esegui(world, chiamata, STRUMENTI_PARTITA)
     try:
         if world.finished:
             raise ValueError("La colonia è estinta. Premi F5 per ricominciare.")
-        parametri = parametri_evento(nome, chiamata["args"])
-        x, y = parametri.pop("x"), parametri.pop("y")
-        if x is not None:
-            if not world.in_bounds(x, y):
-                raise ValueError(f"La cella ({x}, {y}) è fuori dalla mappa.")
-            parametri["regione"] = regione_di(x, y, world.width)
-            if nome != "epidemia":
-                parametri["cella"] = (x, y)
-        rimasti = world.cooldown_eventi_fine.get(nome, world.tick) - world.tick
-        if rimasti > 0:
-            raise ValueError(f"{nome.capitalize()} in ricarica. Tick rimanenti: {rimasti}.")
-        messaggio = EVENTI_DIVINI[nome](world, **parametri)
+        parametri, globale, cella = _parametri_comando_divino(world, chiamata, poteri_distruttivi)
+        if not poteri_distruttivi:
+            rimasti = world.cooldown_eventi_fine.get(nome, world.tick) - world.tick
+            if rimasti > 0:
+                raise ValueError(f"{nome.capitalize()} in ricarica. Tick rimanenti: {rimasti}.")
+        if globale:
+            messaggio = meteora_globale(world, parametri["durata_tick"], parametri["evita_acqua"])
+        elif nome == "siccita":
+            messaggio = siccita(world, **parametri)
+        elif nome == "cambia_meteo":
+            messaggio = cambia_meteo(world, **parametri)["messaggio"]
+        elif nome == "portale":
+            messaggio = "Clicca la prima cella del portale."
+        elif nome in NUOVI_EVENTI:
+            messaggio = _applica_nuovo_evento(world, nome, parametri)
+        else:
+            azione = rimuovi_erba if nome == "rimuovi_erba" else EVENTI_DIVINI[nome]
+            messaggio = azione(world, **parametri)
     except ValueError as errore:
         return {"eseguita": False, "chiamata": chiamata, "messaggio": str(errore)}
-    world.cooldown_eventi_fine[nome] = world.tick + COOLDOWN_EVENTI_TICK
-    if x is not None:
-        messaggio += f" Coordinate ({x}, {y})."
+    if not poteri_distruttivi:
+        world.cooldown_eventi_fine[nome] = world.tick + COOLDOWN_EVENTI_TICK
+    if cella is not None and not globale and "x_fine" not in chiamata["args"]:
+        messaggio += f" Coordinate ({cella[0]}, {cella[1]})."
     return {"eseguita": True, "chiamata": chiamata, "messaggio": messaggio}
+
+
+def _avanza_lava(world):
+    world.lava_attiva.clear()
+    for percorso in world.colate:
+        cella = x, y = percorso.popleft()
+        if world.tiles[y][x] is Terrain.MOUNTAIN:
+            percorso.clear()
+            continue
+        _cambia_tile_evento(world, cella, Terrain.BARREN)
+        world.carote.discard(cella)
+        world.lava_attiva.add(cella)
+    world.colate = [percorso for percorso in world.colate if percorso]
+    colpisci_conigli(world, world.lava_attiva, DeathCause.LAVA)
+
+
+def _attrazione_buchi_neri(world):
+    for buco in world.buchi_neri:
+        colpisci_conigli(world, {buco.centro}, DeathCause.BLACK_HOLE)
+        occupate = {c.position for c in world.rabbits}
+        candidati = sorted(world.rabbits, key=lambda c: _distanza_quadrata(c.position, buco.centro))
+        for coniglio in candidati:
+            if coniglio.position not in buco.area:
+                continue
+            distanza = _distanza_quadrata(coniglio.position, buco.centro)
+            for cella in sorted(_vicini(coniglio.position), key=lambda c: _distanza_quadrata(c, buco.centro)):
+                if _distanza_quadrata(cella, buco.centro) >= distanza or not world.is_free(*cella, occupate):
+                    continue
+                world.sposta_coniglio(coniglio, cella, occupate)
+                coniglio.movement_blocked_until = max(coniglio.movement_blocked_until, world.tick + 1)
+                if coniglio.position == buco.centro:
+                    colpisci_conigli(world, {buco.centro}, DeathCause.BLACK_HOLE)
+                    occupate.remove(buco.centro)
+                break
+
+
+def chiudi_buchi_neri(world):
+    restanti = []
+    for buco in world.buchi_neri:
+        colpisci_conigli(world, {buco.centro}, DeathCause.BLACK_HOLE)
+        if world.tick < buco.fine:
+            restanti.append(buco)
+        else:
+            _cambia_tile_evento(world, buco.centro, Terrain.BARREN)
+            world.carote.discard(buco.centro)
+    world.buchi_neri = restanti
 
 
 def aggiorna_eventi(world):
@@ -658,12 +1044,14 @@ def aggiorna_eventi(world):
         _passo_tornado(world, vortice)
     world.tornado_attivi = [vortice for vortice in world.tornado_attivi if vortice.tick_rimasti]
     future = []
-    for tick, regione, gravita, risparmia_letargo in world.ondate_epidemia:
-        if world.tick >= tick:
-            _ondata_epidemia(world, regione, gravita, risparmia_letargo)
+    for ondata in world.ondate_epidemia:
+        if world.tick >= ondata.tick:
+            _ondata_epidemia(world, ondata)
         else:
-            future.append((tick, regione, gravita, risparmia_letargo))
+            future.append(ondata)
     world.ondate_epidemia = future
+    _avanza_lava(world)
+    _attrazione_buchi_neri(world)
 
 
 AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
@@ -703,10 +1091,23 @@ def _peso_regione(world, regione):
     return GRASS_WEATHER_MULTIPLIER[world.meteo[regione]] * world.season_factor
 
 
+def _peso_cella(world, cella, peso_regione):
+    if cella in world.ombra:
+        return 0
+    if cella in world.siccita_fine:
+        return min(peso_regione, GRASS_WEATHER_MULTIPLIER["siccita"] * world.season_factor)
+    return peso_regione
+
+
 def totale_di_ricrescita(world):
     """La base giornaliera moltiplicata per la media dei pesi delle regioni."""
     celle = celle_per_regione(world.width)
-    media = sum(len(celle[r]) * _peso_regione(world, r) for r in REGIONI) / (world.width ** 2)
+    pesi = {r: _peso_regione(world, r) for r in REGIONI}
+    totale = sum(len(celle[r]) * pesi[r] for r in REGIONI)
+    for cella in world.siccita_fine.keys() | world.ombra:
+        peso = pesi[regione_di(*cella, world.width)]
+        totale += _peso_cella(world, cella, peso) - peso
+    media = totale / (world.width * world.height)
     return round(GRASS_REGROWTH * media)
 
 
@@ -717,15 +1118,15 @@ def ricrescita_del_giorno(world):
     il peso delle celle idonee nell'estrazione.
     """
     terra = [(x, y) for y, riga in enumerate(world.tiles) for x, tile in enumerate(riga)
-             if tile is Terrain.SHORT_GRASS]
+             if tile is Terrain.SHORT_GRASS and (x, y) not in world.ombra]
     pesi = {r: _peso_regione(world, r) for r in REGIONI}
     prato_umido = prato_umido_attivo(world)
-    if all(peso == 1 for peso in pesi.values()) and not prato_umido:
+    if all(peso == 1 for peso in pesi.values()) and not prato_umido and not world.siccita_fine and not world.ombra:
         scelte = world.rng.sample(terra, min(GRASS_REGROWTH, len(terra)))
     else:
         n = totale_di_ricrescita(world)
         pesate = [
-            (cella, pesi[regione_di(*cella, world.width)]
+            (cella, _peso_cella(world, cella, pesi[regione_di(*cella, world.width)])
              * (PESO_PRATO_UMIDO if cella in prato_umido else 1))
             for cella in terra
         ]
@@ -786,14 +1187,19 @@ def ricrescita_sparsa(world):
     r = RAGGIO_CERCHIO_ERBA
     cerchio = [(dx, dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1) if dx * dx + dy * dy <= r * r]
     n = 0
-    for celle in celle_per_regione(world.width).values():
+    for regione, celle in celle_per_regione(world.width).items():
         attesi = CERCHI_ERBA * len(celle) / world.width ** 2 * world.season_factor
+        if world.meteo[regione] == "inverno":
+            attesi = 0
         quanti = int(attesi) + (world.rng.random() < attesi - int(attesi))
         for _ in range(quanti):
             cx, cy = world.rng.choice(celle)
             for dx, dy in cerchio:
                 x, y = cx + dx, cy + dy
-                if world.in_bounds(x, y) and world.tiles[y][x] is Terrain.SHORT_GRASS:
+                if (world.in_bounds(x, y) and world.tiles[y][x] is Terrain.SHORT_GRASS
+                        and (x, y) not in world.ombra and _peso_regione(world, regione_di(x, y, world.width)) > 0):
+                    if (x, y) in world.siccita_fine and world.rng.random() >= GRASS_WEATHER_MULTIPLIER["siccita"]:
+                        continue
                     world.tiles[y][x] = Terrain.TALL_GRASS
                     n += 1
     if n:
@@ -832,7 +1238,8 @@ def ricrescita_riva(world):
     Restituisce quante celle sono ricresciute."""
     n = 0
     for x, y in celle_di_riva(world):
-        p = PROBABILITA_RIVA * _peso_regione(world, regione_di(x, y, world.width))
+        peso = _peso_regione(world, regione_di(x, y, world.width))
+        p = PROBABILITA_RIVA * _peso_cella(world, (x, y), peso)
         if world.rng.random() < p:
             world.tiles[y][x] = Terrain.TALL_GRASS
             n += 1
@@ -848,7 +1255,8 @@ def consumo_fame(world, rabbit):
         return 0   # nella tana non si consuma cibo
     if world.tick <= rabbit.carrot_until:
         return 0   # dopo una carota, PASSI_CAROTA passi senza consumare cibo
-    consumo = WINTER_HUNGER_PER_TICK if world.meteo[regione] == "inverno" else HUNGER_PER_TICK
+    meteo = world.meteo[regione]
+    consumo = {"inverno": WINTER_HUNGER_PER_TICK, "caldo": 2 * HUNGER_PER_TICK}.get(meteo, HUNGER_PER_TICK)
     if in_letargo(world, rabbit):
         consumo = round(consumo * FAME_IN_LETARGO)
     return consumo

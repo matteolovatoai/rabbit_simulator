@@ -72,6 +72,8 @@ PARAMETRI_EVENTI = {
         "evita_acqua": {"type": "boolean", "default": False},
     },
     "epidemia": {
+        "effetto": {"enum": ["letale", "disorientamento", "inappetenza"], "default": "letale"},
+        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 128, "default": 8},
         "gravita": {"enum": ["lieve", "media", "grave"], "default": "media"},
         "ondate": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
         "risparmia_letargo": {"type": "boolean", "default": False},
@@ -84,18 +86,85 @@ PARAMETRI_EVENTI = {
     },
 }
 
+LIVELLI_SFIDA = (1, 2)
+POTERI_SFIDA = {
+    **PARAMETRI_EVENTI,
+    "rimuovi_erba": {
+        "raggio": {"type": "integer", "minimum": 1, "default": 1},
+    },
+    "siccita": {},
+    "cambia_meteo": {
+        "evento": {"enum": ["pioggia", "siccita", "inverno", "caldo", "normale"]},
+        "durata_giorni": {"type": "integer", "minimum": 1, "maximum": 90, "default": 5},
+    },
+    "distruggi_carote": {"bersaglio": {"enum": BERSAGLI, "default": "centro"},
+                        "raggio": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": None}},
+    "terremoto": {"raggio": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": None}},
+    "ombra_permanente": {"attiva": {"type": "boolean", "default": True}},
+    "buco_nero": {
+        "raggio": {"type": "integer", "minimum": 1, "maximum": 32, "default": 5},
+        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 128, "default": 4},
+        "bersaglio": {"enum": BERSAGLI, "default": "centro"},
+    },
+    "voragine": {
+        "direzione": {"enum": PUNTI_CARDINALI, "default": "est"},
+        "lunghezza": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": 8},
+    },
+    "lava": {
+        "direzione": {"enum": PUNTI_CARDINALI},
+        "durata_tick": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": 8},
+        "partenza": {"enum": BERSAGLI, "default": "centro"},
+    },
+    "portale": {},
+}
+CAPACITA_MOTORE = {
+    "tornado": {"larghezza": 2 * MAP_SIZE},
+    "fuoco": {"raggio": 2 * MAP_SIZE},
+    "meteore": {"diametro": MAP_SIZE, "raggio": MAP_SIZE // 2, "numero": MAP_SIZE},
+    "epidemia": {"ondate": MAP_SIZE},
+    "ghiaccio": {"massimo_celle": MAP_SIZE ** 2},
+    "rimuovi_erba": {"raggio": 2 * MAP_SIZE},
+}
 
-def parametri_evento(nome, args):
+
+def regole_evento(nome, poteri_distruttivi=False):
+    if nome == "portale" and poteri_distruttivi:
+        return {}
+    if nome == "cambia_meteo" and poteri_distruttivi:
+        return {"regione": {"enum": REGIONI}, **POTERI_SFIDA[nome]}
+    if not poteri_distruttivi:
+        return {**POSIZIONE_EVENTO, **PARAMETRI_EVENTI[nome]}
+    regole = {**POSIZIONE_EVENTO, "regione": {"enum": REGIONI, "default": "centro"},
+              "x_fine": POSIZIONE_EVENTO["x"], "y_fine": POSIZIONE_EVENTO["y"]}
+    massimi = CAPACITA_MOTORE.get(nome, {})
+    for arg, originale in POTERI_SFIDA[nome].items():
+        regola = originale.copy()
+        if regola.get("type") == "integer":
+            if nome in PARAMETRI_EVENTI and (nome, arg) != ("epidemia", "durata_tick"):
+                regola.pop("maximum", None)
+            if arg in massimi:
+                regola["maximum"] = massimi[arg]
+        if nome == "meteore" and arg == "durata_tick":
+            regola["minimum"] = 0
+        if nome == "ghiaccio" and arg == "massimo_celle":
+            regola["default"] = MAP_SIZE ** 2
+        regole[arg] = regola
+    return regole
+
+
+def parametri_evento(nome, args, poteri_distruttivi=False):
     """Restituisce i parametri completi, o solleva ValueError con il limite violato."""
     if not isinstance(args, dict):
         raise ValueError("Gli argomenti dell'evento devono essere un oggetto.")
-    regole = {**POSIZIONE_EVENTO, **PARAMETRI_EVENTI[nome]}
+    regole = regole_evento(nome, poteri_distruttivi)
     estranei = args.keys() - regole.keys()
     if estranei:
         raise ValueError(f"Parametri sconosciuti: {', '.join(sorted(estranei))}.")
     if ("x" in args) != ("y" in args):
         raise ValueError("Indica entrambe le coordinate: x (colonna) e y (riga).")
-    if "x" not in args and "regione" not in args:
+    if ("x_fine" in args) != ("y_fine" in args) or ("x_fine" in args and "x" not in args):
+        raise ValueError("Per un rettangolo indica tutte le coordinate: x, y, x_fine e y_fine.")
+    if not poteri_distruttivi and "x" not in args and "regione" not in args:
         raise ValueError(f"Indica una regione o le coordinate per {nome}.")
     completi = {}
     for arg, regola in regole.items():
@@ -141,3 +210,4 @@ def valida(chiamata, strumenti=STRUMENTI):
         if valore not in ammessi[arg]:
             return f"{valore!r} non è un valore ammesso per {arg}"
     return None
+

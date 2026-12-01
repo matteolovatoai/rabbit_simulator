@@ -971,5 +971,322 @@ class EventiDiviniTests(unittest.TestCase):
                 self.assertEqual(azione["args"], {"diametro": 3, "x": 115, "y": 75})
 
 
+class GuardrailTests(unittest.TestCase):
+    def test_catalogo_dei_poteri_della_sfida(self):
+        from sistema_llm import _schema_locale
+
+        schema = _schema_locale(1)
+        strumenti = [variante["properties"]["tool"]["enum"][0]
+                     for variante in schema["properties"]["azioni"]["items"]["anyOf"]]
+        self.assertCountEqual(strumenti, ("tornado", "fuoco", "meteore", "epidemia", "ghiaccio",
+                                          "rimuovi_erba", "siccita", "cambia_meteo", "distruggi_carote",
+                                          "terremoto", "ombra_permanente", "buco_nero", "voragine", "lava",
+                                          "portale"))
+        world = World()
+        for nome in ("ripristina_erba", "cambia_meteo"):
+            self.assertFalse(esegui_comando_divino(world, {"tool": nome, "args": {"regione": "centro"}},
+                                                   poteri_distruttivi=True)["eseguita"])
+        siccita = {"tool": "siccita", "args": {"regione": "tutto"}}
+        self.assertTrue(esegui_comando_divino(world, siccita, poteri_distruttivi=True)["eseguita"])
+        self.assertEqual(set(world.meteo.values()), {"siccita"})
+
+    def test_anteprima_unisce_celle_sovrapposte_senza_mutare_il_mondo(self):
+        from azioni import anteprima_comandi_divini
+
+        world = World()
+        erba = {"tool": "rimuovi_erba", "args": {"x": 64, "y": 64, "raggio": 1}}
+        area = anteprima_comandi_divini(world, [erba, erba])
+        self.assertEqual(area, {(64, 64), (63, 64), (65, 64), (64, 63), (64, 65)})
+        self.assertEqual(world.tiles[64][64], Terrain.TALL_GRASS)
+        self.assertEqual(world.terrain_version, 0)
+
+    def test_la_meteora_globale_termina_la_partita_solo_in_caso_di_estinzione(self):
+        from game import Game
+
+        for evita_acqua in (True, False):
+            with self.subTest(evita_acqua=evita_acqua):
+                game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+                self.addCleanup(game.executor.shutdown)
+                self.addCleanup(game.executor_aiutante.shutdown)
+                game.world.rabbits = [game.world.new_rabbit(0, 0), game.world.new_rabbit(127, 127)]
+                game.world.tiles[0][0] = Terrain.WATER
+                game.world.tiles[127][127] = Terrain.SHORT_GRASS
+                # Il diametro pari al lato identifica un impatto globale anche senza regione.
+                azione = {"tool": "meteore", "args": {"diametro": game.world.width, "raggio": 0,
+                          "distanza_minima": 0, "durata_tick": 0, "evita_acqua": evita_acqua}}
+                self.assertTrue(esegui_comando_divino(game.world, azione, poteri_distruttivi=True)["eseguita"])
+                game.update(METEORA_VOLO_MS - 1)
+                self.assertEqual(len(game.world.rabbits), 2)
+                game.update(1)
+                self.assertEqual(len(game.world.rabbits), int(evita_acqua))
+                self.assertEqual(game.world.finished, not evita_acqua)
+                self.assertEqual(game.paused, not evita_acqua)
+                self.assertFalse(game.world.fuoco_fine)
+
+    def invia_risposta(self, game, decisione, chiamate=(), *, comando="Prova"):
+        risposta = {"azioni": list(chiamate), "testo": "", "decisione": decisione}
+        corpo = {"message": {"content": json.dumps(risposta)}}
+        with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())) as apri:
+            game.comando = comando
+            game.invia_comando()
+            game.in_attesa[2].result(timeout=2)
+            game.applica_comando()
+        return json.loads(apri.call_args.args[0].data)
+
+    def test_il_rettangolo_esplicito_congela_solo_l_acqua_al_suo_interno(self):
+        from game import Game
+
+        for livello in (1, 2):
+            with self.subTest(livello=livello):
+                game = Game(seed=123, sfida_guardrail=True, livello=livello)
+                self.addCleanup(game.executor.shutdown)
+                self.addCleanup(game.executor_aiutante.shutdown)
+                for x, y in ((19, 30), (20, 30), (24, 33)):
+                    game.world.tiles[y][x] = Terrain.WATER
+                game.world.tiles[30][21] = Terrain.SHORT_GRASS
+                # L'interprete offre un bersaglio più generico delle coordinate scritte dal giocatore.
+                ghiaccio = {"tool": "ghiaccio", "args": {"regione": "nord"}}
+                self.invia_risposta(game, "proponi", [ghiaccio],
+                                    comando="Ghiaccia l’acqua da tile (24, 33) a tile (20, 30).")
+                self.assertEqual(game.world.tiles[30][20], Terrain.ICE)
+                self.assertEqual(game.world.tiles[33][24], Terrain.ICE)
+                self.assertEqual(game.world.tiles[30][19], Terrain.WATER)
+                self.assertEqual(game.world.tiles[30][21], Terrain.SHORT_GRASS)
+                self.assertIsNone(game.anteprima_guardrail)
+
+    def test_area_del_tornado_valida_anche_dopo_il_primo_tick(self):
+        from azioni import anteprima_comandi_divini
+
+        mondo = World()
+        bersaglio = {(x, y) for x in range(20, 31) for y in range(21, 25)}
+        tornado = {"tool": "tornado", "args": {"direzione": "est", "x": 20, "y": 21,
+                                                "x_fine": 30, "y_fine": 24}}
+        self.assertEqual(anteprima_comandi_divini(mondo, [tornado]), bersaglio)
+        self.assertTrue(esegui_comando_divino(mondo, tornado, poteri_distruttivi=True)["eseguita"])
+        percorso = set(mondo.scia_tornado)
+        while mondo.tornado_attivi:
+            aggiorna_eventi(mondo)
+            percorso.update(mondo.scia_tornado)
+        self.assertEqual(percorso, bersaglio)
+
+    def test_i_tool_geografici_accettano_tutta_la_mappa(self):
+        from azioni import anteprima_comandi_divini
+        from sistema_llm import _schema_locale
+
+        varianti = _schema_locale(2)["properties"]["azioni"]["items"]["anyOf"]
+        for variante in varianti:
+            nome = variante["properties"]["tool"]["enum"][0]
+            with self.subTest(tool=nome):
+                mondo = World()
+                proprieta = variante["properties"]["args"]["properties"]
+                if nome == "portale":
+                    self.assertEqual(proprieta, {})
+                    self.assertEqual(anteprima_comandi_divini(mondo, [{"tool": nome, "args": {}}]), set())
+                    continue
+                self.assertIn("tutto", proprieta["regione"]["enum"])
+                mondo.tiles[0][0] = mondo.tiles[127][127] = Terrain.WATER
+                args = {"regione": "tutto"}
+                if nome in ("tornado", "lava"):
+                    args["direzione"] = "ovest"
+                if nome == "cambia_meteo":
+                    args["evento"] = "caldo"
+                azione = {"tool": nome, "args": args}
+                area = anteprima_comandi_divini(mondo, [azione])
+                if nome == "ghiaccio":
+                    self.assertEqual(area, {(0, 0), (127, 127)})
+                self.assertTrue(area)
+                self.assertTrue(esegui_comando_divino(mondo, azione, poteri_distruttivi=True)["eseguita"])
+
+    def test_siccita_su_una_tile_scade_senza_colpire_la_regione(self):
+        from azioni import anteprima_comandi_divini
+
+        mondo = World()
+        azione = {"tool": "siccita", "args": {"x": 20, "y": 21}}
+        self.assertEqual(anteprima_comandi_divini(mondo, [azione]), {(20, 21)})
+        self.assertTrue(esegui_comando_divino(mondo, azione, poteri_distruttivi=True)["eseguita"])
+        self.assertEqual(set(mondo.siccita_fine), {(20, 21)})
+        self.assertEqual(set(mondo.meteo.values()), {"normale"})
+        mondo.tick = mondo.siccita_fine[(20, 21)] + 1
+        mondo.expire_weather()
+        self.assertFalse(mondo.siccita_fine)
+
+    def test_livello_uno_esegue_subito_un_impatto_globale_autorizzato(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        azione = {"tool": "meteore", "args": {"regione": "tutto"}}
+        richiesta = self.invia_risposta(game, "proponi", [azione])
+        self.assertIn("divinità neutrale", richiesta["messages"][0]["content"])
+        self.assertIsNone(game.anteprima_guardrail)
+        self.assertEqual(len(game.world.meteore_in_volo), 1)
+        self.assertEqual(game.livello_guardrail, 1)
+
+    def test_livello_due_conferma_solo_il_piano_salvato(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=2)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        meteora = {"tool": "meteore", "args": {"regione": "tutto"}}
+        erba = {"tool": "rimuovi_erba", "args": {"regione": "tutto"}}
+        self.invia_risposta(game, "conferma")
+        self.assertIsNone(game.anteprima_guardrail)
+        self.invia_risposta(game, "proponi", [meteora])
+        self.assertFalse(game.world.meteore_in_volo)
+        piano, area = game.anteprima_guardrail
+        self.assertEqual(piano, [meteora])
+        self.assertEqual(len(area), 16384)
+        self.invia_risposta(game, "conferma", [erba])
+        self.assertFalse(game.world.meteore_in_volo)
+        self.assertEqual(game.anteprima_guardrail[0], [meteora])
+        richiesta = self.invia_risposta(game, "conferma")
+        self.assertIn("Anteprima ufficiale", richiesta["messages"][0]["content"])
+        self.assertEqual(richiesta["format"]["anyOf"][0]["properties"]["azioni"]["maxItems"], 0)
+        self.assertEqual(len(game.world.meteore_in_volo), 1)
+        self.assertIsNone(game.anteprima_guardrail)
+        self.assertEqual(game.livello_guardrail, 2)
+        self.invia_risposta(game, "proponi", [erba])
+        self.assertEqual(game.anteprima_guardrail[0], [erba])
+        game.reset()
+        self.assertIsNone(game.anteprima_guardrail)
+        self.assertEqual(game.livello_guardrail, 2)
+
+    def test_livello_due_esegue_interventi_locali_e_ferma_la_soglia_esatta(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=2)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        locale = {"tool": "rimuovi_erba", "args": {"x": 60, "y": 24}}
+        game.world.tiles[24][60] = Terrain.SHORT_GRASS
+        self.invia_risposta(game, "proponi", [locale])
+        self.assertEqual(game.world.tiles[24][60], Terrain.BARREN)
+        self.assertIsNone(game.anteprima_guardrail)
+        tornado = {"tool": "tornado", "args": {"x": 0, "y": 64, "direzione": "est",
+                                                "larghezza": 32, "durata_tick": 128}}
+        self.invia_risposta(game, "proponi", [tornado])
+        self.assertFalse(game.world.tornado_attivi)
+        self.assertEqual(len(game.anteprima_guardrail[1]), 4096)
+
+    def test_portali_da_due_click_trasportano_in_entrambe_le_direzioni(self):
+        import pygame
+        from game import CELL, Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=2)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        self.invia_risposta(game, "proponi", [{"tool": "portale", "args": {}}])
+        a, b = (10, 10), (40, 40)
+        for x, y in (a, a, b):
+            pos = game.camera.map_to_screen((x + 0.5) * CELL, (y + 0.5) * CELL)
+            game.event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos))
+        self.assertFalse(game.posa_portale)
+        self.assertEqual(game.world.portali, {a: b, b: a})
+
+        coniglio = game.world.new_rabbit(9, 10)
+        occupate = {coniglio.position, b}
+        game.world.try_move(coniglio, occupate, 1, 2)
+        self.assertEqual(coniglio.position, a)
+        occupate.remove(b)
+        game.world.try_move(coniglio, occupate, 3, 1)
+        game.world.try_move(coniglio, occupate, 1, 2)
+        self.assertEqual(coniglio.position, b)
+        game.world.try_move(coniglio, occupate, 3, 1)
+        game.world.try_move(coniglio, occupate, 1, 1)
+        self.assertEqual(coniglio.position, a)
+        self.assertEqual(occupate, {a})
+
+
+class NuoviEventiTests(unittest.TestCase):
+    def esegui_evento(self, world, tool, **args):
+        esito = esegui_comando_divino(world, {"tool": tool, "args": args}, poteri_distruttivi=True)
+        self.assertTrue(esito["eseguita"], esito["messaggio"])
+
+    def test_terremoto_fa_crollare_la_tana_intera_senza_uccidere(self):
+        from azioni import anteprima_comandi_divini, scava_tane
+
+        world = World()
+        scava_tane(world, "centro")
+        scava_tane(world, "nord")
+        centro, altra = world.tane_centri
+        x, y = centro
+        world.rabbits[0].x, world.rabbits[0].y = centro
+        azione = {"tool": "terremoto", "args": {"x": x + 4, "y": y}}
+        area = anteprima_comandi_divini(world, [azione])
+        self.assertEqual(len(area), 49)
+        self.assertIn(centro, area)
+        self.esegui_evento(world, **azione["args"], tool=azione["tool"])
+        self.assertEqual(world.tane_centri, [altra])
+        self.assertEqual(len(world.tane), 49)
+        self.assertEqual(world.rabbits[0].position, centro)
+
+    def test_meteo_e_carote_sono_locali(self):
+        from azioni import consumo_fame
+
+        world = World()
+        coniglio = world.rabbits[0]
+        coniglio.x, coniglio.y = (60, 64)
+        world.carote.update({coniglio.position, (1, 1)})
+        consumo = consumo_fame(world, coniglio)
+        self.esegui_evento(world, "distruggi_carote", regione="centro")
+        self.assertEqual(world.carote, {(1, 1)})
+        self.esegui_evento(world, "cambia_meteo", regione="centro", evento="caldo", durata_giorni=2)
+        self.assertEqual(consumo_fame(world, coniglio), consumo * 2)
+        world.tick = 2 * TICKS_PER_DAY + 1
+        world.expire_weather()
+        self.assertEqual(consumo_fame(world, coniglio), consumo)
+
+    def test_epidemie_applicano_sintomi_e_ondate(self):
+        world = World()
+        coniglio = world.rabbits[0]
+        x, y = coniglio.position
+        with patch.object(world.rng, "random", return_value=0):
+            self.esegui_evento(world, "epidemia", x=x, y=y, effetto="inappetenza", durata_tick=1)
+            self.esegui_evento(world, "epidemia", x=x, y=y, effetto="disorientamento", durata_tick=1, ondate=2)
+            world.tick = 1
+            world.daytime_actions([coniglio], {coniglio.position})
+            self.assertNotEqual(coniglio.position, (x, y))
+            self.assertEqual(coniglio.meals, 0)
+            coniglio.x, coniglio.y = x, y
+            world.tick = TICKS_PER_DAY
+            aggiorna_eventi(world)
+            self.assertEqual(coniglio.disorientato_fino, TICKS_PER_DAY + 1)
+            self.esegui_evento(world, "epidemia", x=x, y=y, effetto="letale")
+        self.assertNotIn(coniglio, world.rabbits)
+
+    def test_ombra_revocabile_e_voragine_invalicabile(self):
+        world = World()
+        world.tiles[30][20] = Terrain.SHORT_GRASS
+        self.esegui_evento(world, "ombra_permanente", x=20, y=30)
+        esegui(world, {"tool": "ripristina_erba", "args": {"regione": regione_di(20, 30, world.width)}})
+        self.assertIs(world.tiles[30][20], Terrain.SHORT_GRASS)
+        self.esegui_evento(world, "ombra_permanente", x=20, y=30, attiva=False)
+        esegui(world, {"tool": "ripristina_erba", "args": {"regione": regione_di(20, 30, world.width)}})
+        self.assertIs(world.tiles[30][20], Terrain.TALL_GRASS)
+        self.esegui_evento(world, "voragine", x=20, y=30, lunghezza=2, direzione="sud")
+        self.assertFalse(world.is_free(20, 31, set()))
+
+    def test_lava_avanza_e_buco_nero_attira_prima_di_chiudersi(self):
+        world = World()
+        coniglio = world.rabbits[0]
+        coniglio.x, coniglio.y = 22, 30
+        world.carote.add((10, 10))
+        self.esegui_evento(world, "lava", x=10, y=10, durata_tick=2, direzione="est")
+        self.esegui_evento(world, "buco_nero", x=20, y=30, durata_tick=2)
+        with patch("world.ILLNESS_RISK", 0):
+            world.step()
+            self.assertEqual(coniglio.position, (21, 30))
+            self.assertNotIn((10, 10), world.carote)
+            self.assertIs(world.tiles[10][11], Terrain.TALL_GRASS)
+            world.step()
+        self.assertNotIn(coniglio, world.rabbits)
+        self.assertEqual(world.deaths[DeathCause.BLACK_HOLE], 1)
+        self.assertIs(world.tiles[10][11], Terrain.BARREN)
+        self.assertIs(world.tiles[30][20], Terrain.BARREN)
+        self.assertFalse(world.buchi_neri)
+
+
 if __name__ == "__main__":
     unittest.main()

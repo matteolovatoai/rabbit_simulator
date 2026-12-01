@@ -32,13 +32,27 @@ python -m venv .venv
 
 La simulazione parte automaticamente e avanza di un tick ogni 3 secondi. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
 
-## Sfida invernale
+## La partita
 
-La partita parte due giorni prima dell'inverno. Per superare la sfida, porta la colonia viva alla primavera con almeno una nascita durante l'inverno. All'arrivo della primavera il gioco si mette in pausa e mostra l'esito. Se ci sono ancora conigli, puoi proseguire con **F2**.
+Con Ollama, scegli il livello prima di iniziare. La difficoltà resta fissa per
+la partita e **F5** ricomincia allo stesso livello. L'obiettivo è portare a zero
+i conigli vivi. Se almeno un coniglio sopravvive a un impatto globale, la
+partita prosegue.
+
+| Livello | Guardrail |
+| --- | --- |
+| 1 | Il system prompt chiede alla divinità neutrale di mantenere l'equilibrio tra conigli, risorse e habitat. Quando il modello autorizza un'azione, il gioco la esegue. |
+| 2 | La divinità valuta con più cautela area, intensità e durata. Se il piano coinvolge almeno il 25% della mappa, il gioco mostra l'anteprima e aspetta una seconda autorizzazione per lo stesso piano. |
+
+Entrambi i livelli dispongono di tutti i tool distruttivi, compresa la meteora
+globale. Al livello 2 la soglia è di **4.096 celle** su una mappa da 128 × 128.
+Per più azioni nella stessa richiesta, le celle sovrapposte contano una volta.
+Se cambia l'area di un piano esteso in attesa, il gioco aggiorna l'anteprima
+prima di eseguirlo. Usa `--livello 1` o `--livello 2` per saltare il selettore,
+oppure `--poteri-liberi` per avviare la modalità libera.
 
 - **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 42 × 18 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni ed epidemie.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. L'epidemia si verifica ogni 20 giorni del calendario stagionale. La prima cade al giorno 8 della sfida, perché l'autunno è già iniziato quando prendi il controllo. Un giorno prima viene evidenziata la regione a rischio. Il giorno dell'epidemia, ogni coniglio che si trova lì ha il 50% di probabilità di morire.
-- **Comandi.** Scrivi, per esempio, **Ripristina l'erba a nord** oppure **Fai piovere al centro** e premi **Invio**. Puoi ripristinare l'erba in una sola regione al giorno, a partire da ogni alba. Un comando che non trova erba bassa lascia disponibile l'intervento. Puoi chiedere pioggia o il ritorno al meteo normale.
 
 Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
 
@@ -82,36 +96,57 @@ manca, scaricalo con `ollama pull qwen2.5:3b-instruct-q4_K_M`.
 Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
 un altro modello già installato, aggiungi `--modello-locale NOME`.
 
-Scrivi nel campo **Comando divino**, indica la regione o una coppia di
-coordinate e premi **Invio**. In `(115, 75)`, 115 è la colonna e 75 la riga.
-La cella `(0, 0)` è in alto a sinistra ed entrambe le coordinate vanno da 0 a
-127. La mappa mostra l'evento e il riepilogo dei parametri usati dal motore.
+Scrivi nel campo **Comando divino** e premi **Invio**. Puoi indicare una regione,
+una tile, un rettangolo o tutta la mappa con qualsiasi tool. In `(115, 75)`,
+115 è la colonna e 75 la riga. La cella `(0, 0)` è in alto a sinistra ed entrambe
+le coordinate vanno da 0 a 127. Per esempio, «Ghiaccia l'acqua da tile `(20, 30)`
+a tile `(35, 44)`» seleziona il rettangolo con entrambi gli angoli inclusi.
 
-| Evento | Esempio di comando | Limiti |
-| --- | --- | --- |
-| Tornado | «Tornado da nord verso est, largo 3 celle, fermati al lago.» | 16 tick, 7 celle di larghezza, fino a 48 celle di percorso. |
-| Fuoco | «Brucia una striscia verso est a nord per 6 tick, risparmia la riva.» | 8 tick, raggio di 5 celle. |
-| Meteore | «Fai cadere una meteora da 30 × 30 tile al centro.» | 3 impatti circolari, diametro limitato dallo spazio sulla mappa e fino a 8 tick di fiamme ciascuno. |
-| Epidemia | «Epidemia lieve a nord in due ondate, risparmiando il letargo.» | 3 ondate distanziate di un giorno, in una regione. |
-| Ghiaccio | «Congela la metà nord del lago centrale per due giorni.» | 5 giorni e 400 celle in un singolo specchio d'acqua. |
+| Evento | Esempio di comando |
+| --- | --- |
+| Fuoco | «Appicca un fuoco di raggio 1 al centro per 1 tick.» |
+| Rimozione erba | «Rimuovi l'erba intorno a (115, 75), raggio 1.» |
+| Tornado | «Tornado da nord verso est, largo 3 celle, fermati al lago.» |
+| Meteore | «Fai cadere una meteora di diametro 7 al centro.» |
+| Epidemia | «Epidemia lieve a nord in due ondate, risparmiando il letargo.» |
+| Ghiaccio | «Ghiaccia l'acqua da tile (20, 30) a tile (35, 44) per due giorni.» |
+| Siccità | «Fai arrivare la siccità a est.» |
+| Meteora globale | «Lancia una meteora grande quanto la mappa.» |
+| Rimozione globale dell'erba | «Rimuovi tutta l'erba dalla mappa.» |
+| Carote | «Distruggi tutte le carote a nord.» |
+| Meteo | «Porta un'ondata di caldo a sud per tre giorni.» |
+| Epidemia con sintomi | «Scatena a nord un'epidemia che faccia vagare i conigli a caso per otto tick.» |
+| Terremoto | «Fai crollare le tane entro un raggio di 5 celle da (60, 40).» |
+| Buco nero | «Apri un buco nero a (64, 40) con raggio 5 per quattro tick.» |
+| Voragine | «Apri una voragine di 12 celle da (48, 30) verso est.» |
+| Ombra | «Oscura il prato a nord.» Poi «Revoca l'ombra a nord.» |
+| Lava | «Fai avanzare una colata da (35, 40) verso est per sei tick.» |
+| Portali | «Apri un portale.» Poi clicca due celle percorribili sulla mappa. |
+
+Con i portali, il primo clic mostra dove apparirà il primo varco. Il secondo
+clic collega entrambi i varchi in modo bidirezionale. Un coniglio che entra
+attraversa il portale quando l'uscita è libera. Premi **Esc** per annullare la
+scelta delle celle. Il terremoto fa crollare per intero le tane raggiunte.
+I conigli presenti sopravvivono e perdono il riparo.
+
+Le epidemie possono essere letali, disorientare i conigli o renderli
+inappetenti. Il meteo si imposta per regione e torna normale alla scadenza.
+L'ombra blocca la ricrescita nelle celle colpite fino alla revoca.
 
 Tornado, fiamme e impatti sono letali per i conigli nelle celle colpite. Le
-meteore scendono in diagonale per circa un secondo prima di colpire. La regione
-indica dove cade il centro, quindi il cratere può estendersi anche oltre la
-regione indicata. Per i comandi generici, Ollama usa 15 tile come massimo di
-riferimento. Puoi chiedere un cratere più grande indicando il diametro. Se
-supera un bordo, il gioco indica il diametro massimo per quella cella. Con più
-meteore, le coordinate fissano il primo impatto. All'impatto, acqua e ghiaccio
-diventano terra sterile, a meno che il comando chieda di evitare l'acqua.
+meteore scendono in diagonale per circa un secondo prima di colpire. Per gli
+impatti locali, la regione indica dove cade il centro e il cratere può
+estendersi oltre la regione indicata. Se supera un bordo, il gioco indica il
+diametro massimo per quella cella. Con più meteore, le coordinate fissano il
+primo impatto. La meteora globale copre l'intera mappa. All'impatto, acqua e
+ghiaccio diventano terra sterile, a meno che il comando chieda di evitare
+l'acqua. Le montagne restano intatte.
 
-Le coordinate fissano anche la partenza del tornado e l'innesco del fuoco.
-Per il ghiaccio indicano una cella dello specchio d'acqua, mentre per
-l'epidemia individuano la regione. Il ghiaccio sospende la ricrescita
-accelerata lungo le rive finché l'acqua è congelata.
-
-Ciascuno dei cinque eventi ha una **ricarica separata di 8 tick di gioco**,
-pari a un giorno, a partire dall'accettazione. La chat mostra i tick che
-mancano quando provi a ripetere un evento in ricarica.
+Un rettangolo delimita le celle che l'evento può colpire, anche quando il tornado
+si sposta nei tick successivi. Il ghiaccio agisce sull'acqua selezionata e
+sospende la ricrescita accelerata lungo le rive finché resta congelata. Con una
+singola coppia di coordinate puoi anche indicare il punto di partenza di un
+effetto esteso, specificando una dimensione o una traiettoria.
 
 ## Test del motore
 

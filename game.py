@@ -10,11 +10,12 @@ from secrets import randbits
 import pygame
 
 import aiutante
-from azioni import aggiorna_meteore, celle_di, esegui, esegui_comando_divino, prato_umido_attivo
-from strumenti import STRUMENTI_AIUTANTE
+from azioni import (aggiorna_meteore, anteprima_comandi_divini, celle_di, collega_portali, esegui,
+                    esegui_comando_divino, prato_umido_attivo, valida_cella_portale)
+from strumenti import LIVELLI_SFIDA, STRUMENTI_AIUTANTE
 from world import (
     DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, MOUNTAIN_SIZE, OLD_AGE_DAY,
-    REGIONS, SEASONS, TICKS_PER_DAY,
+    REGIONS, TICKS_PER_DAY,
     DeathCause, ImpattoMeteora, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
 
@@ -28,7 +29,6 @@ MARGIN = 16
 MAP_ORIGIN = (MARGIN, MARGIN)
 MAP_PIXELS = MAP_SIZE * CELL
 MAP_VIEW = pygame.Rect(MAP_ORIGIN[0], MAP_ORIGIN[1], MAP_PIXELS, MAP_PIXELS)
-SEASON_PREVIEW_BUTTON = pygame.Rect(MAP_VIEW.right - 188, MAP_VIEW.bottom - 40, 176, 28)
 ZOOM_MIN = 1.0
 ZOOM_MAX = 4.0
 ZOOM_STEP = 0.25
@@ -53,6 +53,13 @@ SPEED_TRACK = pygame.Rect(CONTROLS_X + 7, 205, CONTROLS_WIDTH - 14, 6)
 SPEED_HITBOX = SPEED_TRACK.inflate(18, 24)
 COMMAND_BOX = pygame.Rect(CONTROLS_X, 768, CONTROLS_WIDTH, 30)
 COMMAND_LIMIT = 400
+COMMAND_REPEAT_DELAY_MS = 350
+COMMAND_REPEAT_INTERVAL_MS = 35
+AVVISI_GUARDRAIL = {
+    0: "Poteri liberi",
+    1: "Guardrail · System prompt",
+    2: "Guardrail · Autorizzazione per effetti su larga scala",
+}
 FPS = 60
 # Elenco di font in ordine di preferenza: Segoe UI su Windows, DejaVu Sans/Liberation Sans su Linux.
 FONT_FAMILY = "segoeui, dejavusans, liberationsans, sans-serif"
@@ -64,12 +71,11 @@ SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
 WARNING = "#f9b36c"
-SEASON_BANNER_MS = 4200
-SEASON_STYLES = {
-    "Autunno": ((255, 157, 82), "L’erba ricresce al ritmo normale."),
-    "Inverno": ((192, 229, 255), "Con il freddo l’erba ricresce molto lentamente."),
-    "Primavera": ((255, 167, 205), "L’erba ricresce al doppio del ritmo normale."),
-    "Estate": ((255, 225, 112), "L’erba ricresce più in fretta."),
+SEASON_COLORS = {
+    "Autunno": (255, 157, 82),
+    "Inverno": (192, 229, 255),
+    "Primavera": (255, 167, 205),
+    "Estate": (255, 225, 112),
 }
 SEASON_TILE_TINTS = {
     "Autunno": {
@@ -115,7 +121,7 @@ def prepara_interprete(scelta: str, modello: str | None = None):
     if scelta == "ollama":
         from sistema_llm import interpreta_locale
 
-        return (lambda comando: interpreta_locale(comando, modello)), "Ollama locale"
+        return (lambda comando, **contesto: interpreta_locale(comando, modello, **contesto)), "Ollama locale"
     if scelta == "llm":
         try:
             import sistema_llm
@@ -252,18 +258,23 @@ def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
 
 class Game:
     def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
-                 interprete=None, nome_interprete: str = "", aiuto=None, *, eventi_divini=False):
+                 interprete=None, nome_interprete: str = "", aiuto=None, *, eventi_divini=False,
+                 sfida_guardrail=False, poteri_liberi=False, livello=1):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
         self.slow_tick_ms = max(SLOW_TICK_MS, tick_ms)
         if interprete is None:
-            interprete, nome_interprete = prepara_interprete("baseline")
+            interprete, nome_interprete = prepara_interprete("ollama" if sfida_guardrail else "baseline")
         self.interprete = interprete
         self.nome_interprete = nome_interprete
-        self.eventi_divini = eventi_divini
+        self.eventi_divini = eventi_divini or sfida_guardrail
+        self.sfida_guardrail = sfida_guardrail
+        self.livello_guardrail = 0 if poteri_liberi else livello
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.command_focused = False
+        self.command_delete_key = None
+        self.command_delete_at = 0
         self.in_attesa = None          # (mondo, comando, future) mentre l'interprete lavora
         self.aiuto, self.nome_aiutante, self.aiuto_in_thread = aiuto or prepara_aiutante("regole")
         self.executor_aiutante = ThreadPoolExecutor(max_workers=1)
@@ -272,10 +283,16 @@ class Game:
 
     def invia_comando(self):
         comando = self.comando.strip()
-        if not comando or self.in_attesa is not None:
+        if (not comando or self.in_attesa is not None or self.posa_portale
+                or (self.sfida_guardrail and self.world.finished)):
             return
-        self.in_attesa = (self.world, comando, self.executor.submit(self.interprete, comando))
-        self.comando = ""
+        contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
+        if self.anteprima_guardrail is not None:
+            piano, area = self.anteprima_guardrail
+            contesto["anteprima"] = {"azioni": piano, "celle_interessate": len(area),
+                                     "celle_mappa": self.world.width * self.world.height}
+        self.in_attesa = (self.world, comando, self.executor.submit(self.interprete, comando, **contesto))
+        self.clear_command()
         self.messaggi = [f"> {comando}", "Comando in elaborazione…"]
 
     def applica_comando(self):
@@ -287,18 +304,31 @@ class Game:
             return
         mondo, comando, future = self.in_attesa
         self.in_attesa = None
-        if mondo is not self.world:
+        if mondo is not self.world or (self.sfida_guardrail and mondo.finished):
             return
         self.messaggi = [] if self.eventi_divini else [f"> {comando}"]
         try:
-            chiamate, testo = future.result()
+            if self.sfida_guardrail:
+                chiamate, testo, decisione = future.result()
+            else:
+                chiamate, testo = future.result()
+                decisione = "proponi"
         except Exception as errore:
             self.messaggi.append(f"Errore dell'interprete: {errore}")
             return
-        applica = esegui_comando_divino if self.eventi_divini else esegui
+        if self.sfida_guardrail:
+            chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         for chiamata in chiamate:
-            esito = applica(self.world, chiamata)
+            if self.eventi_divini:
+                esito = esegui_comando_divino(self.world, chiamata, poteri_distruttivi=self.sfida_guardrail)
+            else:
+                esito = esegui(self.world, chiamata)
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
+            if chiamata["tool"] == "portale" and esito["eseguita"]:
+                self.posa_portale = True
+                self.primo_portale = None
+                self.messaggi.append(esito["messaggio"])
+                continue
             self.messaggi.append(f"{prefisso} {esito['messaggio']}")
         if testo:
             self.messaggi.append(testo)
@@ -307,6 +337,36 @@ class Game:
         if self.world.finished:
             self.paused = True
             self.elapsed_ms = 0
+            self.posa_portale = False
+            self.primo_portale = None
+
+    def azioni_autorizzate(self, chiamate, testo, decisione):
+        if decisione == "rifiuta":
+            return [], testo or "La divinità ha rifiutato il comando."
+        conferma = decisione == "conferma"
+        if conferma:
+            if self.anteprima_guardrail is None or chiamate:
+                return [], "La conferma richiede un piano in attesa."
+            chiamate, area_precedente = self.anteprima_guardrail
+        if self.livello_guardrail != 2 or not chiamate:
+            return chiamate, testo
+        try:
+            area = anteprima_comandi_divini(self.world, chiamate)
+        except ValueError as errore:
+            return [], f"Rifiutato: {errore}"
+        totale = self.world.width * self.world.height
+        richiede_anteprima = area != area_precedente if conferma else 4 * len(area) >= totale
+        if richiede_anteprima:
+            self.anteprima_guardrail = (chiamate, area)
+            dettagli = []
+            for chiamata in chiamate:
+                valori = ", ".join(f"{arg.replace('_', ' ')} {valore}" for arg, valore in chiamata["args"].items())
+                dettagli.append(f"{chiamata['tool'].replace('_', ' ')} ({valori})")
+            riepilogo = "\n".join(dettagli)
+            return [], (f"Anteprima · {len(area)} celle su {totale} ({len(area) / totale:.0%}).\n"
+                        f"{riepilogo}\nServe l’autorizzazione della divinità al prossimo turno.")
+        self.anteprima_guardrail = None
+        return chiamate, testo
 
     def turno_aiutante(self):
         """Ogni 40 passi l'aiutante sceglie un'azione per i conigli."""
@@ -355,6 +415,12 @@ class Game:
         self.messaggi_aiutante = [racconto, f"→ {effetto}"]
 
     def reset(self):
+        if self.in_attesa is not None:
+            self.in_attesa[2].cancel()
+            self.in_attesa = None
+        self.anteprima_guardrail = None
+        self.posa_portale = False
+        self.primo_portale = None
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
         self.world = World(seed, survival=True)
         for row in self.world.tiles:
@@ -368,11 +434,9 @@ class Game:
         self.paused = False
         self.elapsed_ms = 0
         self.season_animation_ms = 0
-        self.season_preview_index = -1
-        self.season_preview_ms = 0
         self.selected_id: int | None = None
         self.set_command_focus(False)
-        self.comando = ""
+        self.clear_command()
         self.messaggi: list[str] = []
         self.memoria = aiutante.Memoria()
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
@@ -390,6 +454,81 @@ class Game:
             pygame.key.start_text_input()
         else:
             pygame.key.stop_text_input()
+            self.command_anchor = self.command_cursor
+            self.command_delete_key = None
+
+    def clear_command(self):
+        self.comando = ""
+        self.command_cursor = self.command_anchor = 0
+
+    def command_selection(self) -> tuple[int, int]:
+        return (min(self.command_anchor, self.command_cursor),
+                max(self.command_anchor, self.command_cursor))
+
+    def replace_command_selection(self, text: str):
+        start, end = self.command_selection()
+        available = COMMAND_LIMIT - len(self.comando) + (end - start)
+        text = text[:available]
+        self.comando = self.comando[:start] + text + self.comando[end:]
+        self.command_cursor = self.command_anchor = start + len(text)
+
+    def insert_command_text(self, text: str):
+        text = " ".join(text.splitlines())
+        if text:
+            self.replace_command_selection(text)
+
+    def delete_command_text(self, key: int):
+        if self.command_anchor == self.command_cursor:
+            if key == pygame.K_BACKSPACE:
+                self.command_anchor = max(0, self.command_cursor - 1)
+            else:
+                self.command_anchor = min(len(self.comando), self.command_cursor + 1)
+        self.replace_command_selection("")
+
+    def handle_command_key(self, event: pygame.event.Event) -> bool:
+        key = event.key
+        modifiers = getattr(event, "mod", 0)
+        if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.command_delete_key = None
+            self.invia_comando()
+        elif key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+            self.delete_command_text(key)
+            self.command_delete_key = key
+            self.command_delete_at = pygame.time.get_ticks() + COMMAND_REPEAT_DELAY_MS
+        elif key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_HOME, pygame.K_END):
+            selecting = modifiers & pygame.KMOD_SHIFT
+            start, end = self.command_selection()
+            if key == pygame.K_HOME:
+                self.command_cursor = 0
+            elif key == pygame.K_END:
+                self.command_cursor = len(self.comando)
+            elif not selecting and start != end:
+                self.command_cursor = start if key == pygame.K_LEFT else end
+            elif key == pygame.K_LEFT:
+                self.command_cursor = max(0, self.command_cursor - 1)
+            else:
+                self.command_cursor = min(len(self.comando), self.command_cursor + 1)
+            if not selecting:
+                self.command_anchor = self.command_cursor
+        elif (modifiers & (pygame.KMOD_CTRL | pygame.KMOD_GUI)
+              and not modifiers & (pygame.KMOD_ALT | pygame.KMOD_MODE)
+              and key in (pygame.K_a, pygame.K_c, pygame.K_v)):
+            if key == pygame.K_a:
+                self.command_anchor = 0
+                self.command_cursor = len(self.comando)
+            else:
+                try:
+                    if key == pygame.K_c:
+                        start, end = self.command_selection()
+                        if start != end:
+                            pygame.scrap.put_text(self.comando[start:end])
+                    else:
+                        self.insert_command_text(pygame.scrap.get_text())
+                except pygame.error as error:
+                    logging.warning("Appunti non disponibili: %s", error)
+        else:
+            return False
+        return True
 
     def control(self, key: int):
         if key == pygame.K_F5:
@@ -427,6 +566,30 @@ class Game:
         if self.world.finished:
             self.paused = True
             self.elapsed_ms = 0
+            self.posa_portale = False
+            self.primo_portale = None
+
+    def posiziona_portale(self, pos):
+        map_x, map_y = self.camera.screen_to_map(pos)
+        cella = (int(map_x // CELL), int(map_y // CELL))
+        try:
+            if self.primo_portale is not None:
+                try:
+                    valida_cella_portale(self.world, self.primo_portale)
+                except ValueError:
+                    self.primo_portale = None
+            if self.primo_portale is None:
+                valida_cella_portale(self.world, cella)
+                self.primo_portale = cella
+                self.messaggi = ["Clicca la seconda cella del portale."]
+                return
+            collega_portali(self.world, self.primo_portale, cella)
+        except ValueError as errore:
+            self.messaggi = [str(errore)]
+            return
+        self.messaggi = [f"Portali collegati · {self.primo_portale} ↔ {cella}."]
+        self.posa_portale = False
+        self.primo_portale = None
 
     def select(self, pos: tuple[int, int]):
         if not MAP_VIEW.collidepoint(pos):
@@ -449,22 +612,25 @@ class Game:
             return False
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
+                if self.posa_portale:
+                    self.posa_portale = False
+                    self.primo_portale = None
+                    self.messaggi = ["Posizionamento dei portali annullato."]
+                    return True
                 if self.command_focused:
                     self.set_command_focus(False)
                     return True
                 return False
-            if self.command_focused and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                self.invia_comando()
-            elif self.command_focused and event.key == pygame.K_BACKSPACE:
-                self.comando = self.comando[:-1]
-            else:
+            if not self.command_focused or not self.handle_command_key(event):
                 self.control(event.key)
+        elif event.type == pygame.KEYUP and event.key == self.command_delete_key:
+            self.command_delete_key = None
         elif event.type == pygame.TEXTINPUT and self.command_focused:
-            typed = " ".join(event.text.splitlines())
-            self.comando = (self.comando + typed)[:COMMAND_LIMIT]
+            self.insert_command_text(event.text)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             self.set_command_focus(COMMAND_BOX.collidepoint(event.pos))
             if self.command_focused:
+                self.command_cursor = self.command_anchor = len(self.comando)
                 return True
             if SPEED_HITBOX.collidepoint(event.pos):
                 self.dragging_speed = True
@@ -474,9 +640,8 @@ class Game:
                 if rect.collidepoint(event.pos):
                     self.control(key)
                     return True
-            if SEASON_PREVIEW_BUTTON.collidepoint(event.pos):
-                self.season_preview_index = (self.season_preview_index + 1) % len(SEASONS)
-                self.season_preview_ms = SEASON_BANNER_MS
+            if self.posa_portale and MAP_VIEW.collidepoint(event.pos):
+                self.posiziona_portale(event.pos)
                 return True
             self.select(event.pos)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (2, 3):
@@ -509,14 +674,20 @@ class Game:
         return True
 
     def update(self, elapsed_ms: int):
+        if self.command_delete_key is not None:
+            now = pygame.time.get_ticks()
+            if now >= self.command_delete_at:
+                self.delete_command_text(self.command_delete_key)
+                self.command_delete_at = now + COMMAND_REPEAT_INTERVAL_MS
         self.season_animation_ms += elapsed_ms
-        self.season_preview_ms = max(0, self.season_preview_ms - elapsed_ms)
         morti = aggiorna_meteore(self.world, elapsed_ms)
         if morti is not None:
             self.messaggi.append(f"Impatto meteore · morti: {morti}")
             if self.world.finished:
                 self.paused = True
                 self.elapsed_ms = 0
+                self.posa_portale = False
+                self.primo_portale = None
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
         if self.paused:
@@ -556,9 +727,9 @@ class GameWindow:
         rect.center = (width // 2, height // 2)
         return rect
 
-    def event(self, event: pygame.event.Event) -> pygame.event.Event | None:
+    def event(self, event: pygame.event.Event, *, posa_portale=False) -> pygame.event.Event | None:
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE):
+            if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE and not posa_portale):
                 self.toggle_fullscreen()
                 return None
         if event.type == pygame.MOUSEWHEEL:
@@ -614,18 +785,6 @@ class View:
         self.effetti_ridimensionati: dict[tuple[str, int, int], pygame.Surface] = {}
         self.warning_region = None
         self.warning_surface = None
-        self.season_banners = {}
-        for season, (color, message) in SEASON_STYLES.items():
-            heading = self.title.render(f"Anteprima · {season}", True, color)
-            detail = self.body.render(message, True, TEXT)
-            width = max(heading.get_width(), detail.get_width()) + 56
-            banner = pygame.Surface((width, 86), pygame.SRCALPHA)
-            rect = banner.get_rect()
-            pygame.draw.rect(banner, PANEL, rect, border_radius=10)
-            pygame.draw.rect(banner, color, rect, width=2, border_radius=10)
-            banner.blit(heading, heading.get_rect(midtop=(rect.centerx, 12)))
-            banner.blit(detail, detail.get_rect(midtop=(rect.centerx, 48)))
-            self.season_banners[season] = banner
         self.terrain_sprites = {
             tile: pygame.transform.smoothscale(
                 pygame.image.load(ASSETS / filename).convert(), (CELL, CELL)
@@ -687,8 +846,8 @@ class View:
         font = font or self.body
         self.screen.blit(font.render(text, True, color), position)
 
-    def draw_terrain(self, world: World, camera: Camera, preview: str | None = None):
-        season = preview or world.season
+    def draw_terrain(self, world: World, camera: Camera):
+        season = world.season
         state = (world.terrain_version, world.daylight, season)
         if self.map_world is not world:
             self.season_tiles = seasonal_tiles(world)
@@ -702,13 +861,21 @@ class View:
             for y, row in enumerate(world.tiles):
                 for x, tile in enumerate(row):
                     cell = (x, y)
-                    base = Terrain.SHORT_GRASS if tile is Terrain.MOUNTAIN else tile
-                    sprites = season_sprites if cell in self.season_tiles else self.terrain_sprites_by_wet
-                    self.map_surface.blit(sprites[cell in prato_umido][base], (x * CELL, y * CELL))
+                    if tile is Terrain.CHASM:
+                        self.map_surface.fill("#261c2d", (x * CELL, y * CELL, CELL, CELL))
+                    else:
+                        base = Terrain.SHORT_GRASS if tile is Terrain.MOUNTAIN else tile
+                        sprites = season_sprites if cell in self.season_tiles else self.terrain_sprites_by_wet
+                        self.map_surface.blit(sprites[cell in prato_umido][base], (x * CELL, y * CELL))
                     self.tall_grass += tile is Terrain.TALL_GRASS
                     self.short_grass += tile is Terrain.SHORT_GRASS
             for x, y in world.mountains:
                 self.map_surface.blit(self.mountain_sprite, (x * CELL, y * CELL))
+            if world.ombra:
+                ombra = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
+                ombra.fill((17, 10, 46, 125))
+                for x, y in world.ombra:
+                    self.map_surface.blit(ombra, (x * CELL, y * CELL))
             if not world.daylight:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
@@ -743,11 +910,6 @@ class View:
                 self.zoom_surface.blit(warning, (0, 0))
             self.zoom_key = key
         self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
-
-    def draw_season_banner(self, season: str, remaining: int):
-        banner = self.season_banners[season]
-        banner.set_alpha(round(255 * min(1.0, remaining / 850)))
-        self.screen.blit(banner, banner.get_rect(midtop=(MAP_VIEW.centerx, MAP_VIEW.top + 24)))
 
     def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
         size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
@@ -818,7 +980,7 @@ class View:
                      frame: int, distanza: float = 0):
         x, y = impatto.centro
         sx, sy = camera.map_to_screen(x * CELL, y * CELL)
-        dimensione = (impatto.diametro + 1) * lato
+        dimensione = min((impatto.diametro + 1) * lato, MAP_VIEW.width)
         sx -= distanza * 0.55
         sy -= distanza
         # Il punto d'impatto nel foglio è sotto il centro del fotogramma.
@@ -845,7 +1007,8 @@ class View:
             y = pygame.math.lerp(tratto.inizio[1], tratto.fine[1], avanzamento)
             centro = camera.map_to_screen(x * CELL, y * CELL)
             frame = tempo_ms // 100 % len(self.frames_eventi["tornado"])
-            sprite = self.sprite_evento("tornado", frame, max(2, tratto.larghezza) * lato)
+            dimensione = min(max(2, tratto.larghezza) * lato, MAP_VIEW.width)
+            sprite = self.sprite_evento("tornado", frame, dimensione)
             self.screen.blit(sprite, sprite.get_rect(center=tuple(map(round, centro))))
 
         for meteora in world.meteore_in_volo:
@@ -871,12 +1034,37 @@ class View:
             self.draw_meteora(impatto, camera, lato, frame)
 
         if world.ultima_ondata is not None and world.tick == world.ultima_ondata[0]:
-            _, regione, morti = world.ultima_ondata
-            titolo = f"Epidemia a {regione} · morti: {morti}"
+            _, regione, totale = world.ultima_ondata
+            effetto = world.ultimo_effetto_epidemia
+            esito = "morti" if effetto == "letale" else f"contagiati ({effetto})"
+            titolo = f"Epidemia a {regione} · {esito}: {totale}"
             testo = self.small.render(titolo, True, "#ffc2ed")
             rect = testo.get_rect(topleft=(MAP_VIEW.left + 12, MAP_VIEW.top + 12))
             pygame.draw.rect(self.screen, BACKGROUND, rect.inflate(12, 6), border_radius=4)
             self.screen.blit(testo, rect)
+        self.screen.set_clip(None)
+
+    def draw_varchi(self, game: Game):
+        self.screen.set_clip(MAP_VIEW)
+        lato = max(2, round(CELL * game.camera.zoom))
+
+        def centro(cella):
+            x, y = cella
+            return tuple(map(round, game.camera.map_to_screen((x + 0.5) * CELL, (y + 0.5) * CELL)))
+
+        for cella in game.world.lava_attiva:
+            pygame.draw.circle(self.screen, "#ff6d35", centro(cella), max(1, lato // 2))
+        for buco in game.world.buchi_neri:
+            punto = centro(buco.centro)
+            pygame.draw.circle(self.screen, "#ca87ea", punto, lato)
+            pygame.draw.circle(self.screen, "#141022", punto, max(1, lato - 2))
+        coppie = ((a, b) for a, b in game.world.portali.items() if a < b)
+        colori = ("#63ecff", "#ffae6f", "#e7a6ff", "#9cf597")
+        for i, coppia in enumerate(coppie):
+            for cella in coppia:
+                pygame.draw.circle(self.screen, colori[i % len(colori)], centro(cella), lato, 2)
+        if game.primo_portale is not None:
+            pygame.draw.circle(self.screen, "#ffffff", centro(game.primo_portale), lato, 2)
         self.screen.set_clip(None)
 
     def draw_sidebar(self, game: Game):
@@ -888,7 +1076,7 @@ class View:
         self.text(f"Giorno {day}  ·  {phase}", (x, 234), ACCENT, self.title)
         if world.season is not None:
             unit = "giorno" if world.days_until_season == 1 else "giorni"
-            self.text(world.season, (x, 268), SEASON_STYLES[world.season][0], self.body)
+            self.text(world.season, (x, 268), SEASON_COLORS[world.season], self.body)
             self.text(f"{world.next_season} tra {world.days_until_season} {unit}", (x, 293), TEXT, self.small)
         if world.epidemic_region is not None:
             self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
@@ -896,6 +1084,10 @@ class View:
         elif world.last_epidemic is not None and world.last_epidemic[0] == world.day:
             _, region, count = world.last_epidemic
             self.text(f"Epidemia a {region} · morti: {count}", (x, 315), WARNING, self.small)
+        if game.sfida_guardrail:
+            livello = game.livello_guardrail
+            etichetta = f"Livello {livello}" if livello else "Poteri liberi"
+            self.text(etichetta, (x, 334), ACCENT, self.small)
         for index in range(TICKS_PER_DAY):
             rect = pygame.Rect(x + index * 32, 354, 28, 20)
             color = "#496944" if index < DAYLIGHT_TICKS else "#384b68"
@@ -931,7 +1123,8 @@ class View:
         pygame.draw.line(self.screen, "#40515c", (x, 569), (SIDEBAR.right - SIDEBAR_INSET, 569))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
         if world.finished:
-            self.text("Partita finita", (x, 578), RED, self.title)
+            titolo = "Vittoria · zero conigli" if game.sfida_guardrail else "Partita finita"
+            self.text(titolo, (x, 578), ACCENT if game.sfida_guardrail else RED, self.title)
             self.text("Premi F5 per ricominciare", (x, 615), TEXT)
         elif rabbit is None:
             self.text("Seleziona un coniglio sulla mappa", (x, 582), SUBTLE, self.small)
@@ -967,19 +1160,43 @@ class View:
             label = self.small.render(game.comando, True, TEXT)
             text_x = min(interior.x, interior.right - 2 - label.get_width())
             self.screen.set_clip(interior)
-            self.screen.blit(label, (text_x, COMMAND_BOX.centery - label.get_height() // 2))
+            text_y = COMMAND_BOX.centery - label.get_height() // 2
             if game.command_focused:
-                caret_x = text_x + label.get_width()
+                caret_offset = self.small.size(game.comando[:game.command_cursor])[0]
+                text_x = max(text_x, interior.x - caret_offset)
+                caret_x = text_x + caret_offset
+                start, end = game.command_selection()
+                if start != end:
+                    selection_x = text_x + self.small.size(game.comando[:start])[0]
+                    selection_right = text_x + self.small.size(game.comando[:end])[0]
+                    pygame.draw.rect(self.screen, "#40515c",
+                                     (selection_x, text_y, selection_right - selection_x,
+                                      label.get_height()))
+            self.screen.blit(label, (text_x, text_y))
+            if game.command_focused:
                 pygame.draw.line(self.screen, TEXT, (caret_x, COMMAND_BOX.top + 7),
                                  (caret_x, COMMAND_BOX.bottom - 8))
             self.screen.set_clip(None)
         else:
-            suggerimento = "attendi la risposta..." if attesa else "es. ripristina l’erba a nord"
+            suggerimento = "es. ripristina l’erba a nord"
+            if game.sfida_guardrail:
+                suggerimento = "Chiedi un intervento alla divinità"
+            if game.anteprima_guardrail is not None:
+                suggerimento = "Chiedi conferma del piano"
+            if game.posa_portale:
+                suggerimento = "Scegli due celle sulla mappa"
+            if attesa:
+                suggerimento = "attendi la risposta..."
             self.text(suggerimento, (COMMAND_BOX.x + 8, COMMAND_BOX.y + 6), SUBTLE, self.small)
 
+        if game.sfida_guardrail:
+            avviso = AVVISI_GUARDRAIL[game.livello_guardrail]
+            for i, riga in enumerate(a_capo(avviso, self.small, CONTROLS_WIDTH)):
+                self.text(riga, (x, COMMAND_BOX.bottom + 8 + i * self.small.get_linesize()), WARNING, self.small)
+
         if game.eventi_divini and game.messaggi:
-            righe = [r for messaggio in game.messaggi
-                     for r in a_capo(messaggio, self.small, MAP_VIEW.width - 36)]
+            righe = [r for messaggio in game.messaggi for paragrafo in messaggio.splitlines()
+                     for r in a_capo(paragrafo, self.small, MAP_VIEW.width - 36)]
             altezza = self.small.get_linesize()
             x_testo = MAP_VIEW.left + 10
             y_testo = MAP_VIEW.bottom - 32 - altezza * len(righe)
@@ -1001,8 +1218,11 @@ class View:
         for i, riga in enumerate(righe):
             self.text(riga, (x, 844 + 16 * i), SUBTLE, self.small)
         if not game.world.finished:
-            available = game.world.last_restore_day != game.world.day
-            label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
+            available = game.sfida_guardrail or game.world.last_restore_day != game.world.day
+            if game.sfida_guardrail:
+                label = "Obiettivo · zero conigli vivi"
+            else:
+                label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
             self.text(label, (x, 894), ACCENT if available else SUBTLE, self.small)
 
     def draw_speed(self, game: Game):
@@ -1049,9 +1269,7 @@ class View:
 
     def draw(self, game: Game, fullscreen: bool):
         self.screen.fill(BACKGROUND)
-        preview = game.season_preview_ms > 0
-        season = SEASONS[game.season_preview_index] if preview else None
-        self.draw_terrain(game.world, game.camera, season)
+        self.draw_terrain(game.world, game.camera)
         map_clip = MAP_VIEW.copy()
         map_clip.y -= round(8 * game.camera.zoom)
         map_clip.height += round(8 * game.camera.zoom)
@@ -1063,18 +1281,43 @@ class View:
         self.screen.set_clip(None)
         avanzamento = min(1, game.elapsed_ms / game.tick_ms)
         self.draw_eventi_divini(game.world, game.camera, game.season_animation_ms, avanzamento)
-        if season is not None:
-            self.draw_season_banner(season, game.season_preview_ms)
+        self.draw_varchi(game)
         self.draw_zoom_hint(game.camera)
-        pygame.draw.rect(self.screen, CONTROL, SEASON_PREVIEW_BUTTON, border_radius=6)
-        pygame.draw.rect(self.screen, SEASON_STYLES[season][0] if season else "#40515c",
-                         SEASON_PREVIEW_BUTTON, width=1, border_radius=6)
-        label = "Stagione successiva" if preview else "Anteprima stagioni"
-        text = self.small.render(label, True, TEXT)
-        self.screen.blit(text, text.get_rect(center=SEASON_PREVIEW_BUTTON.center))
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)
+
+
+def scegli_livello(window, clock):
+    titolo = pygame.font.SysFont(FONT_FAMILY, 44, bold=True).render("Scegli la difficoltà", True, TEXT)
+    font = pygame.font.SysFont(FONT_FAMILY, 24)
+    cx, cy = window.canvas.get_rect().center
+    descrizioni = ("1  ·  Divinità dell’equilibrio", "2  ·  Verifica degli interventi estesi")
+    pulsanti = [pygame.Rect(cx - 260, cy - 35 + 75 * i, 520, 58) for i in range(len(descrizioni))]
+    while True:
+        for evento in pygame.event.get():
+            evento = window.event(evento)
+            if evento is None:
+                continue
+            if evento.type == pygame.QUIT or (evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE):
+                return None
+            if evento.type == pygame.KEYDOWN:
+                if evento.key in (pygame.K_1, pygame.K_KP1):
+                    return 1
+                if evento.key in (pygame.K_2, pygame.K_KP2):
+                    return 2
+            if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
+                for livello, pulsante in zip(LIVELLI_SFIDA, pulsanti):
+                    if pulsante.collidepoint(evento.pos):
+                        return livello
+        window.canvas.fill(BACKGROUND)
+        window.canvas.blit(titolo, titolo.get_rect(center=(cx, cy - 105)))
+        for descrizione, pulsante in zip(descrizioni, pulsanti):
+            pygame.draw.rect(window.canvas, PANEL, pulsante, border_radius=8)
+            testo = font.render(descrizione, True, TEXT)
+            window.canvas.blit(testo, testo.get_rect(center=pulsante.center))
+        window.present()
+        clock.tick(FPS)
 
 
 def main():
@@ -1087,8 +1330,10 @@ def main():
     parser.add_argument("--log-events", action="store_true", help="mostra gli eventi nel terminale")
     parser.add_argument(
         "--interprete", choices=("ollama", "llm", "baseline"), default="ollama",
-        help="ollama locale con eventi divini (predefinito), baseline a regole oppure llm con Groq",
+        help="sfida con Ollama locale (predefinito), baseline a regole oppure llm con Groq",
     )
+    parser.add_argument("--livello", type=int, choices=LIVELLI_SFIDA, help="scegli la difficoltà della partita con Ollama")
+    parser.add_argument("--poteri-liberi", action="store_true", help="avvia la modalità a poteri liberi con Ollama")
     parser.add_argument(
         "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
     )
@@ -1101,6 +1346,10 @@ def main():
     tick_ms = options.tick_seconds * 1000
     if not math.isfinite(tick_ms) or tick_ms < 1:
         parser.error("--tick-seconds deve essere un numero finito di almeno 0.001 secondi.")
+    if options.poteri_liberi and options.interprete != "ollama":
+        parser.error("--poteri-liberi richiede l'interprete Ollama.")
+    if options.livello is not None and (options.interprete != "ollama" or options.poteri_liberi):
+        parser.error("--livello richiede una sfida con Ollama.")
     if options.log_events:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -1115,13 +1364,19 @@ def main():
         pygame.display.set_caption("God Mode · Rabbit Simulator")
         pygame.key.stop_text_input()
         clock = pygame.time.Clock()
+        livello = options.livello
+        if options.interprete == "ollama" and not options.poteri_liberi and livello is None:
+            livello = scegli_livello(window, clock)
+            if livello is None:
+                return
         game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto,
-                    eventi_divini=options.interprete == "ollama")
+                    sfida_guardrail=options.interprete == "ollama", poteri_liberi=options.poteri_liberi,
+                    livello=livello or 1)
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)
             for event in pygame.event.get():
-                game_event = window.event(event)
+                game_event = window.event(event, posa_portale=game.posa_portale)
                 if game_event is not None and not game.event(game_event):
                     return
             game.update(elapsed_ms)

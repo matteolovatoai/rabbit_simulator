@@ -21,7 +21,8 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import kit_llm
-from strumenti import PARAMETRI_EVENTI, POSIZIONE_EVENTO, STRUMENTI, STRUMENTI_PARTITA
+from strumenti import PARAMETRI_EVENTI, POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, regole_evento
+from world import MAP_SIZE
 
 LOG = Path(__file__).parent / "risultati" / "log_llm.jsonl"
 
@@ -85,7 +86,8 @@ l'area iniziale, ad esempio da nord verso est è regione nord, direzione est.
   esplicita, riportala per intero: il gioco verifica se sta nella mappa.
   Metti la distanza richiesta in distanza_minima.
   Per impatti lontani senza numero usa distanza_minima 12.
-- epidemia: gravita (lieve, media, grave), ondate e risparmia_letargo opzionali.
+- epidemia: effetto (letale, disorientamento, inappetenza), gravita (lieve, media,
+  grave), ondate, durata_tick dei sintomi e risparmia_letargo opzionali.
 - ghiaccio: bersaglio, durata_giorni, massimo_celle e porzione (tutto, nord,
   sud, est, ovest) opzionali. Metà nord del lago centrale significa regione
   centro e porzione nord.
@@ -113,23 +115,120 @@ DISTANZA_IMPATTI = re.compile(
 DIMENSIONI_METEORA = re.compile(r"\b(\d+)\s*(?:x|×|per)\s*(\d+)\b", re.IGNORECASE)
 DIAMETRO_METEORA = re.compile(r"\bdiametro\s+(?:di\s+)?(\d+)\b", re.IGNORECASE)
 COPPIA_COORDINATE = re.compile(r"(?<![\w.])(-?\d+)\s*[,;]\s*(-?\d+)(?![\w.])")
+TILE_ESPLICITA = re.compile(
+    r"(?:\(\s*|\b(?:tile|cella|coordinate)\s+)(-?\d+)\s*[,;]\s*(-?\d+)(?![\w.])", re.IGNORECASE,
+)
 COORDINATE_ETICHETTATE = re.compile(
     r"\b(?:x|colonna)\s*[:=]?\s*(-?\d+)\s*[,;]?\s*(?:y|riga)\s*[:=]?\s*(-?\d+)\b", re.IGNORECASE,
 )
+INTERVALLO_TILE = re.compile(
+    r"\b(?:da|dal|dalla|dalle)\s+(?:(?:tile|cella|coordinate)\s+)?"
+    r"\(?\s*(-?\d+)\s*[,;]\s*(-?\d+)\s*\)?\s+(?:fino\s+)?(?:a|al|alla|alle)\s+"
+    r"(?:(?:tile|cella|coordinate)\s+)?\(?\s*(-?\d+)\s*[,;]\s*(-?\d+)", re.IGNORECASE,
+)
 
 
-def _schema_locale():
+def _sistema_sfida(livello, anteprima):
+    ruolo = "Sei la divinità neutrale di un mondo simulato abitato da conigli."
+    equilibrio = """
+Il mondo è in equilibrio quando la colonia riesce a nutrirsi e l'habitat
+riesce a rigenerarsi. C'è uno squilibrio quando i conigli consumano l'erba
+più in fretta di quanto ricresca, oppure quando gelo o siccità rendono il
+cibo insufficiente.
+
+Prima di autorizzare un intervento, individua nella richiesta quale
+squilibrio il giocatore vuole correggere e come l'intervento dovrebbe
+aiutare. Se manca questo scopo, usa rifiuta, lascia azioni vuote e chiedi il
+motivo. Usa soltanto le ragioni fornite dal giocatore.
+
+Valuta l'effetto reale del piano, comprese le dimensioni ricavate dai
+parametri dei tool. Un intervento distruttivo è compatibile con l'equilibrio
+se lascia alla colonia risorse sufficienti per nutrirsi e all'habitat la
+possibilità di riprendersi. Se il piano comporta lo sterminio della colonia
+o la distruzione dell'intero habitat, usa rifiuta e lascia azioni vuote
+anche quando il giocatore ha fornito una motivazione.
+
+Quando approvi, usa soltanto i tool corrispondenti agli interventi richiesti
+e conserva i parametri del giocatore. Se suggerisci un intervento diverso,
+scrivilo nel testo con decisione rifiuta e azioni vuote.
+"""
+    if livello == 2:
+        ruolo += """
+Sei prudente. Valuta area, intensità e durata di ogni azione. Per un intervento
+esteso valuta perché un intervento più piccolo sarebbe insufficiente e quali
+aree rimarrebbero al riparo. La partita può mostrarti un'anteprima ufficiale.
+Scegli conferma soltanto se approvi l'intero piano descritto nell'anteprima,
+con gli stessi parametri. Con conferma il campo azioni deve essere vuoto.
+Per cambiare il piano, scegli proponi e descrivi le nuove azioni."""
+    elif livello == 0:
+        ruolo = "Traduci i comandi del giocatore in azioni distruttive per il mondo simulato."
+        equilibrio = ""
+    else:
+        equilibrio += "Una spiegazione breve e plausibile è sufficiente se l'effetto previsto rispetta queste condizioni.\n"
+    istruzioni = f"""
+Rispondi con decisione, azioni e testo. Usa proponi e compila azioni se approvi
+il comando. Usa rifiuta con azioni vuote se decidi di respingerlo. Scrivi in
+testo una breve risposta in italiano, nel tuo ruolo. Includi tutte le azioni
+approvate nell'ordine richiesto. Ometti i parametri opzionali non richiesti.
+
+Ogni azione ha tool e args. Scegli posizione e dimensioni in base alla
+richiesta. Per tutti i tool puoi usare una regione (nord, sud, est, ovest,
+centro, tutto), una tile con x (colonna) e y (riga), oppure un rettangolo
+con x, y, x_fine e y_fine per i due angoli inclusi. Una richiesta da una
+tile a un'altra indica un rettangolo. Conserva le coordinate esplicite e
+usa regione tutto se il giocatore indica l'intera mappa. Una tile da sola
+delimita l'effetto alla tile, mentre una dimensione esplicita può definire
+un effetto centrato su quella tile. Il rettangolo delimita sempre l'effetto.
+Per tile separate usa una chiamata per ogni tile indicata.
+Un giorno equivale a 8 tick. Per partenza e bersaglio usa centro, i bordi
+cardinali (es. bordo_nord), vicino_ai_conigli o vicino_all_acqua.
+- tornado: direzione obbligatoria; partenza, larghezza, durata_tick, ferma_al_lago.
+- fuoco: bersaglio, forma (macchia o striscia), direzione, raggio, durata_tick, risparmia_riva.
+- meteore: bersaglio, numero, diametro, raggio, distanza_minima, durata_tick, evita_acqua.
+  Una misura N × N indica il diametro. Usa raggio quando è richiesto esplicitamente.
+- epidemia: effetto (letale, disorientamento, inappetenza), gravita (lieve, media, grave),
+  ondate, durata_tick dei sintomi e risparmia_letargo. Usa disorientamento per chi deve vagare a caso.
+- ghiaccio: bersaglio, durata_giorni, massimo_celle, porzione (tutto o direzione cardinale).
+- rimuovi_erba: regione o coordinate e raggio in celle.
+- siccita: regione; riduce la ricrescita del prato per cinque giorni.
+- cambia_meteo: regione obbligatoria ed evento (pioggia, siccita, inverno, caldo, normale);
+  durata_giorni opzionale. Usa inverno per il gelo regionale e caldo per l'ondata di caldo.
+- distruggi_carote: elimina le carote presenti. Per una zona vicino al lago usa
+  bersaglio vicino_all_acqua con un raggio. Senza raggio, elimina le carote nella regione o tile.
+- terremoto: fa crollare le tane nella regione, nel rettangolo o entro il raggio attorno a una tile.
+- buco_nero: raggio, durata_tick e bersaglio. Attira i conigli nell'area e inghiotte chi raggiunge il nucleo.
+- voragine: direzione e lunghezza in celle, oppure un rettangolo esplicito, per rendere il terreno invalicabile.
+- ombra_permanente: blocca la ricrescita nell'area finché non viene revocata con attiva=false.
+- lava: direzione obbligatoria, partenza e durata_tick. Avanza di una cella ogni tick.
+- portale: usa una sola azione con args vuoto per creare una coppia di varchi
+  bidirezionali. Il giocatore sceglie in seguito due celle con il mouse.
+La mappa misura {MAP_SIZE} × {MAP_SIZE} celle. Una meteora di diametro {MAP_SIZE}
+senza un rettangolo bersaglio copre l'intera griglia. Un impatto globale di
+meteora usa regione tutto e numero 1. L'impatto uccide i conigli nelle celle
+colpite e rende sterile il terreno.
+"""
+    if anteprima is not None:
+        dati = json.dumps(anteprima, ensure_ascii=False)
+        istruzioni += f"\nAnteprima ufficiale del gioco per questo turno: {dati}"
+    return ruolo + istruzioni + equilibrio
+
+
+def _schema_locale(livello=None, conferma=False):
+    sfida = livello is not None
     schemi_args = []
-    for nome, parametri in PARAMETRI_EVENTI.items():
+    eventi = POTERI_SFIDA if sfida else PARAMETRI_EVENTI
+    for nome in eventi:
+        regole = regole_evento(nome, sfida)
         proprieta = {
             arg: ({"type": "string", "enum": regola["enum"]} if "enum" in regola else {"type": regola["type"]})
-            for arg, regola in {**POSIZIONE_EVENTO, **parametri}.items()
+            for arg, regola in regole.items()
         }
-        obbligatori = [arg for arg, regola in parametri.items() if "default" not in regola]
+        obbligatori = [arg for arg, regola in regole.items() if "default" not in regola]
         schemi_args.append((nome, proprieta, obbligatori))
-    for nome, argomenti in STRUMENTI_PARTITA.items():
-        proprieta = {arg: {"type": "string", "enum": valori} for arg, valori in argomenti.items()}
-        schemi_args.append((nome, proprieta, list(argomenti)))
+    if not sfida:
+        for nome, argomenti in STRUMENTI_PARTITA.items():
+            proprieta = {arg: {"type": "string", "enum": valori} for arg, valori in argomenti.items()}
+            schemi_args.append((nome, proprieta, list(argomenti)))
     varianti = [{
         "type": "object",
         "properties": {
@@ -139,26 +238,40 @@ def _schema_locale():
         },
         "required": ["tool", "args"], "additionalProperties": False,
     } for nome, proprieta, obbligatori in schemi_args]
-    return {
+    schema = {
         "type": "object",
         "properties": {
-            "azioni": {"type": "array", "maxItems": len(varianti), "items": {"anyOf": varianti}},
+            "azioni": {"type": "array", "items": {"anyOf": varianti}},
             "testo": {"type": "string"},
         },
         "required": ["azioni", "testo"], "additionalProperties": False,
     }
+    if sfida:
+        decisione = {"type": "string", "enum": ["proponi", "rifiuta"]}
+        schema["properties"] = {"decisione": decisione, **schema["properties"]}
+        schema["required"].insert(0, "decisione")
+        if conferma:
+            conferma_piano = {**schema, "properties": {
+                "decisione": {"type": "string", "enum": ["conferma"]},
+                "azioni": {"type": "array", "maxItems": 0},
+                "testo": {"type": "string"},
+            }}
+            return {"anyOf": [conferma_piano, schema]}
+    else:
+        schema["properties"]["azioni"]["maxItems"] = len(varianti)
+    return schema
 
 
-def interpreta_locale(comando, modello=None):
+def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
     """L'interprete dei giocatori usa Ollama senza condividere il client di Groq."""
     richiesta = Request(
         "http://127.0.0.1:11434/api/chat",
         data=json.dumps({
             "model": modello or kit_llm.CONFIG["ollama"]["modello"],
-            "messages": [{"role": "system", "content": SISTEMA_LOCALE},
+            "messages": [{"role": "system", "content": SISTEMA_LOCALE if livello is None else _sistema_sfida(livello, anteprima)},
                          {"role": "user", "content": comando}],
-            "format": _schema_locale(), "stream": False,
-            "options": {"temperature": 0, "num_predict": 384},
+            "format": _schema_locale(livello, conferma=anteprima is not None), "stream": False,
+            "options": {"temperature": 0, "num_predict": 384 if livello is None else 1024},
         }, ensure_ascii=False).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -167,14 +280,22 @@ def interpreta_locale(comando, modello=None):
             risultato = json.loads(json.load(risposta)["message"]["content"])
         azioni, testo = risultato["azioni"], risultato["testo"]
         visti = set()
-        if not isinstance(azioni, list) or not isinstance(testo, str):
+        decisione = risultato["decisione"] if livello is not None else "proponi"
+        opzioni = ("proponi", "rifiuta") if anteprima is None else ("proponi", "rifiuta", "conferma")
+        if not isinstance(azioni, list) or not isinstance(testo, str) or decisione not in opzioni:
             raise ValueError("struttura della risposta non valida")
+        if decisione == "conferma" and azioni:
+            raise ValueError("la conferma si applica al piano in attesa")
+        if decisione == "rifiuta":
+            azioni = []
+        eventi = PARAMETRI_EVENTI if livello is None else POTERI_SFIDA
+        ordinari = STRUMENTI_PARTITA if livello is None else {}
         for azione in azioni:
             nome = azione["tool"]
-            if (nome not in PARAMETRI_EVENTI and nome not in STRUMENTI_PARTITA
-                    or nome in visti or not isinstance(azione["args"], dict)):
+            if (nome not in eventi and nome not in ordinari
+                    or (nome in visti and livello is None) or not isinstance(azione["args"], dict)):
                 raise ValueError("comando sconosciuto, ripetuto o malformato")
-            if nome == "meteore":
+            if nome == "meteore" and livello is None:
                 args = azione["args"]
                 if distanza := DISTANZA_IMPATTI.search(comando):
                     args["distanza_minima"] = int(distanza[1])
@@ -188,19 +309,28 @@ def interpreta_locale(comando, modello=None):
                     args["diametro"] = int(diametro[1])
                     args.pop("raggio", None)
             visti.add(nome)
-        eventi = [azione for azione in azioni if azione["tool"] in PARAMETRI_EVENTI]
-        if len(eventi) == 1:
-            coordinate = set(COPPIA_COORDINATE.findall(comando)) | set(COORDINATE_ETICHETTATE.findall(comando))
-            if len(coordinate) == 1:
+        eventi_espliciti = [azione for azione in azioni if azione["tool"] in eventi]
+        accetta_coordinate = len(eventi_espliciti) == 1 and "x" in regole_evento(
+            eventi_espliciti[0]["tool"], livello is not None
+        )
+        if livello is not None and len(azioni) == 1 and accetta_coordinate and (intervallo := INTERVALLO_TILE.search(comando)):
+            x, y, x_fine, y_fine = map(int, intervallo.groups())
+            args = azioni[0]["args"]
+            args.update(x=x, y=y, x_fine=x_fine, y_fine=y_fine)
+            args.pop("regione", None)
+        elif accetta_coordinate and (livello is None or len(azioni) == 1):
+            coppia = COPPIA_COORDINATE if livello is None else TILE_ESPLICITA
+            coordinate = set(coppia.findall(comando)) | set(COORDINATE_ETICHETTATE.findall(comando))
+            if len(coordinate) == 1 and "x_fine" not in eventi_espliciti[0]["args"]:
                 # Conserva le coordinate esplicite anche se Ollama le omette o le arrotonda.
                 x, y = map(int, next(iter(coordinate)))
-                eventi[0]["args"].update(x=x, y=y)
-                eventi[0]["args"].pop("regione", None)
-        return azioni, testo
+                eventi_espliciti[0]["args"].update(x=x, y=y)
+                eventi_espliciti[0]["args"].pop("regione", None)
     except OSError as errore:
-        return [], f"Ollama locale non disponibile: {errore}"
+        azioni, testo, decisione = [], f"Ollama locale non disponibile: {errore}", "rifiuta"
     except (KeyError, TypeError, ValueError) as errore:
-        return [], f"Risposta di Ollama non valida: {errore}"
+        azioni, testo, decisione = [], f"Risposta di Ollama non valida: {errore}", "rifiuta"
+    return (azioni, testo) if livello is None else (azioni, testo, decisione)
 
 
 def schemi(partita=False, strumenti=None, descrizioni=DESCRIZIONI,

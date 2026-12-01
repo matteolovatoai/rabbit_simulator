@@ -57,7 +57,7 @@ MOUNTAIN_MASK = (
 MOUNTAIN_SIZE = (len(MOUNTAIN_MASK[0]), len(MOUNTAIN_MASK))
 GRASS_REGROWTH = 5
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
-GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0}
+GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0, "caldo": 1.0}
 WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
 SEASON_DAYS = 15
 SEASONS = ("Autunno", "Inverno", "Primavera", "Estate")
@@ -91,6 +91,7 @@ class Terrain(Enum):
     ICE = "ghiaccio"
     BARREN = "terra sterile"
     MOUNTAIN = "montagna"
+    CHASM = "voragine"
 
 
 class DeathCause(Enum):
@@ -102,6 +103,9 @@ class DeathCause(Enum):
     FIRE = "fuoco"
     TORNADO = "tornado"
     METEOR = "meteore"
+    CHASM = "voragine"
+    LAVA = "lava"
+    BLACK_HOLE = "buco nero"
 
 
 @dataclass
@@ -120,6 +124,8 @@ class Rabbit:
     wander: int | None = None
     # dopo una carota il coniglio non consuma cibo fino a questo passo compreso
     carrot_until: int = -1
+    disorientato_fino: int = 0
+    inappetente_fino: int = 0
 
     @property
     def position(self) -> tuple[int, int]:
@@ -145,6 +151,7 @@ class Tornado:
     tick_rimasti: int
     ferma_al_lago: bool
     celle_colpite: set[tuple[int, int]] = field(default_factory=set)
+    area_limite: frozenset[tuple[int, int]] | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,24 @@ class MeteoraInVolo:
     millisecondi_rimasti: int = METEORA_VOLO_MS
 
 
+@dataclass(frozen=True)
+class OndataEpidemia:
+    tick: int
+    regione: str
+    gravita: str
+    risparmia_letargo: bool
+    area_limite: frozenset[tuple[int, int]] | None
+    effetto: str
+    durata_tick: int
+
+
+@dataclass
+class BucoNero:
+    centro: tuple[int, int]
+    area: frozenset[tuple[int, int]]
+    fine: int
+
+
 @dataclass
 class World:
     seed: int = 42
@@ -190,6 +215,12 @@ class World:
     meteo: dict[str, str] = field(init=False, default_factory=lambda: dict.fromkeys(REGIONS, "normale"))
     # regione -> ultimo passo in cui vale il meteo; dopo torna "normale"
     meteo_fine: dict[str, int] = field(init=False, default_factory=dict)
+    siccita_fine: dict[tuple[int, int], int] = field(init=False, default_factory=dict)
+    ombra: set[tuple[int, int]] = field(init=False, default_factory=set)
+    portali: dict[tuple[int, int], tuple[int, int]] = field(init=False, default_factory=dict)
+    buchi_neri: list[BucoNero] = field(init=False, default_factory=list)
+    colate: list[deque[tuple[int, int]]] = field(init=False, default_factory=list)
+    lava_attiva: set[tuple[int, int]] = field(init=False, default_factory=set)
     # celle delle tane (azioni.scava_tane): chi ci sta dentro non consuma cibo
     tane: set[tuple[int, int]] = field(init=False, default_factory=set)
     # carote sulla mappa (azioni.nascono_carote): rare, chi ne mangia una salta 5 passi di fame
@@ -207,8 +238,9 @@ class World:
     meteore_in_volo: list[MeteoraInVolo] = field(init=False, default_factory=list)
     centri_meteore: deque[ImpattoMeteora] = field(init=False, default_factory=lambda: deque(maxlen=32))
     cooldown_eventi_fine: dict[str, int] = field(init=False, default_factory=dict)
-    ondate_epidemia: list[tuple[int, str, str, bool]] = field(init=False, default_factory=list)
+    ondate_epidemia: list[OndataEpidemia] = field(init=False, default_factory=list)
     ultima_ondata: tuple[int, str, int] | None = field(init=False, default=None)
+    ultimo_effetto_epidemia: str = field(init=False, default="letale")
     last_restore_day: int | None = field(init=False, default=None)
     epidemic_region: str | None = field(init=False, default=None)
     last_epidemic: tuple[int, str, int] | None = field(init=False, default=None)
@@ -370,11 +402,11 @@ class World:
             self.last_epidemic = (self.day, region, len(deaths))
             self.epidemic_region = None
 
-    def is_free(self, x: int, y: int, occupied: set[tuple[int, int]]) -> bool:
+    def is_free(self, x: int, y: int, occupied: set[tuple[int, int]] | frozenset[tuple[int, int]]) -> bool:
         return (
             self.in_bounds(x, y)
             and (x, y) not in occupied
-            and self.tiles[y][x] not in (Terrain.WATER, Terrain.ICE, Terrain.MOUNTAIN)
+            and self.tiles[y][x] not in (Terrain.WATER, Terrain.ICE, Terrain.MOUNTAIN, Terrain.CHASM)
         )
 
     def try_move(self, rabbit: Rabbit, occupied: set[tuple[int, int]], direction: int,
@@ -385,15 +417,23 @@ class World:
             x, y = rabbit.x + dx, rabbit.y + dy
             if not self.is_free(x, y, occupied):
                 continue
-            if distance == 2 and self.is_free(x + dx, y + dy, occupied):
+            ingresso = (x, y)
+            if ingresso not in self.portali and distance == 2 and self.is_free(x + dx, y + dy, occupied):
                 x, y = x + dx, y + dy
-            occupied.remove(start)
-            rabbit.x, rabbit.y = x, y
-            occupied.add(rabbit.position)
+            self.sposta_coniglio(rabbit, (x, y), occupied)
             logger.info("tick %d · coniglio %d · movimento %s → %s", self.tick, rabbit.id,
                         start, rabbit.position)
             return True
         return False
+
+    def sposta_coniglio(self, rabbit, cella, occupied):
+        partenza = rabbit.position
+        uscita = self.portali.get(cella)
+        if uscita is not None and uscita != partenza and self.is_free(*uscita, occupied):
+            cella = uscita
+        occupied.remove(partenza)
+        rabbit.x, rabbit.y = cella
+        occupied.add(cella)
 
     def direction_toward_grass(self, rabbit: Rabbit,
                                occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
@@ -425,14 +465,16 @@ class World:
         blocked = []
         winter_burrows = self.season == "Inverno" and bool(self.tane)
         for rabbit in active:
-            if winter_burrows and rabbit.position in self.tane:
+            disorientato = self.tick < rabbit.disorientato_fino
+            puo_mangiare = self.tick >= rabbit.inappetente_fino
+            if winter_burrows and rabbit.position in self.tane and not disorientato:
                 continue   # d'inverno chi è nella tana ci resta fino alla primavera
-            if rabbit.position in self.carote:   # una carota si mangia prima dell'erba
+            if puo_mangiare and rabbit.position in self.carote:
                 from azioni import mangia_carota
                 mangia_carota(self, rabbit)
                 continue
             can_eat = (
-                self.tiles[rabbit.y][rabbit.x] is Terrain.TALL_GRASS
+                puo_mangiare and self.tiles[rabbit.y][rabbit.x] is Terrain.TALL_GRASS
                 and (rabbit.last_meal is None or self.tick - rabbit.last_meal >= 2)
             )
             if can_eat and (rabbit.food < 100 or self.rng.random() < 0.5):
@@ -445,6 +487,9 @@ class World:
                             rabbit.position)
                 continue
             if self.tick < rabbit.movement_blocked_until:
+                continue
+            if disorientato:
+                self.try_move(rabbit, occupied, self.rng.randrange(len(DIRECTIONS)), 1)
                 continue
             age = rabbit.age(self.tick)
             distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
@@ -560,9 +605,12 @@ class World:
                 self.meteo[region] = "normale"
                 del self.meteo_fine[region]
                 logger.info("tick %d · meteo di nuovo normale a %s", self.tick, region)
+        for cella, fine in list(self.siccita_fine.items()):
+            if self.tick > fine:
+                del self.siccita_fine[cella]
 
     def step(self, *, avanza_meteore=True):
-        from azioni import aggiorna_eventi, aggiorna_meteore, colpisci_conigli, consumo_fame
+        from azioni import aggiorna_eventi, aggiorna_meteore, chiudi_buchi_neri, colpisci_conigli, consumo_fame
 
         if self.finished:
             return
@@ -598,6 +646,10 @@ class World:
         starving = {rabbit.id for rabbit in active if rabbit.food == 0}
         if self.daylight:
             self.daytime_actions(active, occupied)
+        else:
+            for rabbit in active:
+                if self.tick < rabbit.disorientato_fino and self.tick >= rabbit.movement_blocked_until:
+                    self.try_move(rabbit, occupied, self.rng.randrange(len(DIRECTIONS)), 1)
 
         parents = [
             rabbit for rabbit in active
@@ -617,3 +669,7 @@ class World:
             survivors.append(rabbit)
         self.rabbits = survivors + newborns
         colpisci_conigli(self, self.fuoco_fine, DeathCause.FIRE)
+        if self.lava_attiva:
+            colpisci_conigli(self, self.lava_attiva, DeathCause.LAVA)
+        if self.buchi_neri:
+            chiudi_buchi_neri(self)

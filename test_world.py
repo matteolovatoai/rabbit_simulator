@@ -431,6 +431,7 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(rabbit.position, posizione)         # ci resta, senza mangiare
         self.assertEqual(rabbit.meals, 0)
         world.tick = 30 * 8                                  # in primavera esce
+        rabbit.food = 60                                     # con fame mangia (sazio girerebbe)
         world.daytime_actions([rabbit], {rabbit.position})
         self.assertEqual(rabbit.meals, 1)
 
@@ -456,18 +457,174 @@ class WorldTests(unittest.TestCase):
         sazio = world.new_rabbit(64, 20)
         world.tiles[20][70] = Terrain.TALL_GRASS
         world.rabbits = [sazio]
-        with patch.object(world.rng, "randrange", return_value=3):   # gira verso ovest
+        with patch.object(world.rng, "random", return_value=0.9), \
+                patch.object(world.rng, "randrange", return_value=3), \
+                patch.object(world.rng, "randint", return_value=3):   # gira verso ovest, salto di 3
             world.daytime_actions([sazio], {sazio.position})
-        self.assertEqual(sazio.position, (63, 20))
+        self.assertEqual(sazio.position, (61, 20))
         sazio.food = HUNGRY_FOOD - 1
         world.daytime_actions([sazio], {sazio.position})
-        self.assertEqual(sazio.position, (64, 20))           # con fame torna verso l'erba a est
+        self.assertEqual(sazio.position, (62, 20))           # con fame torna verso l'erba a est
+        sazio.born_at -= MATURE_AGE                          # da adulto corre: salto di 3
+        with patch.object(world.rng, "randint", return_value=3):
+            world.daytime_actions([sazio], {sazio.position})
+        self.assertEqual(sazio.position, (65, 20))
+
+    def test_wandering_rabbits_eat_only_below_threshold(self):
+        from world import WANDER_EAT_BELOW
+        world = World(survival=True)
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        world.tiles = [[Terrain.TALL_GRASS] * world.width for _ in range(world.height)]
+        rabbit = world.new_rabbit(64, 20)
+        world.rabbits = [rabbit]
+        rabbit.food = WANDER_EAT_BELOW
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.meals, 0)                    # gira senza fermarsi
+        self.assertNotEqual(rabbit.position, (64, 20))
+        rabbit.food = WANDER_EAT_BELOW - 1
+        world.tick += 1
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.meals, 1)                    # sotto la soglia mangia
+
+    def test_crowded_rabbits_move_away_from_the_group(self):
+        from world import CROWD_LIMIT
+        world = World(survival=True)
+        world.tiles = [[Terrain.TALL_GRASS] * world.width for _ in range(world.height)]
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        rabbit = world.new_rabbit(60, 60)
+        group = [world.new_rabbit(62, 57 + i) for i in range(CROWD_LIMIT)]   # il gruppo è a est
+        world.rabbits = [rabbit, *group]
+        count, away = world.neighbours(world.rabbits)[rabbit.id]
+        self.assertEqual((count, away), (CROWD_LIMIT, 3))    # 8 vicini, si scappa a ovest
+        rabbit.food = 60                                     # avrebbe mangiato l'erba alta
+        for other in group:
+            other.movement_blocked_until = world.tick + 10   # il gruppo resta dov'è
+        world.daytime_actions(list(world.rabbits), {r.position for r in world.rabbits})
+        self.assertEqual(rabbit.meals, 0)
+        self.assertLess(rabbit.x, 60)
+        rabbit.x, rabbit.y = 60, 60
+        rabbit.food = 40                                     # con troppa fame mangia lo stesso
+        world.tick += 1
+        world.daytime_actions(list(world.rabbits), {r.position for r in world.rabbits})
+        self.assertEqual(rabbit.meals, 1)
+
+    def test_isolated_fertile_rabbit_eats_to_give_birth(self):
+        world = World(survival=True)
+        world.tiles = [[Terrain.TALL_GRASS] * world.width for _ in range(world.height)]
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        rabbit = world.new_rabbit(60, 60)
+        rabbit.born_at = world.tick - MATURE_AGE             # adulto e fertile
+        rabbit.food = 95                                     # sazio: di solito girerebbe
+        world.rabbits = [rabbit]
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(rabbit.meals, 1)                    # da solo mangia per partorire
+        self.assertEqual(rabbit.position, (60, 60))
+
+    def test_litters_in_the_challenge_cost_more_food(self):
+        from world import BIRTH_FOOD_COST, LITTER_EXTRA_COST
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        parent = world.new_rabbit(64, 64)
+        parent.food = 100
+        with patch.object(world.rng, "randint", return_value=2):
+            newborns = world.reproduce([parent], {parent.position})
+        self.assertEqual(len(newborns), 2)                   # cucciolata da 2
+        self.assertEqual(parent.food, 100 - BIRTH_FOOD_COST - LITTER_EXTRA_COST)
+        self.assertEqual(len({child.position for child in newborns}), 2)
+        classic = World()                                     # fuori dalla sfida, un cucciolo
+        genitore = classic.new_rabbit(64, 64)
+        genitore.food = 100
+        self.assertEqual(len(classic.reproduce([genitore], {genitore.position})), 1)
+
+    def test_rabbits_run_to_a_nearby_carrot(self):
+        from world import CARROT_SEARCH
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        rabbit = world.new_rabbit(64, 64)
+        world.rabbits = [rabbit]
+        world.carote = {(64 + CARROT_SEARCH + 1, 64)}       # troppo lontana: non la vede
+        self.assertIsNone(world.direction_toward_carrot(rabbit, {rabbit.position}))
+        world.carote = {(70, 64)}
+        for _ in range(6):
+            world.daytime_actions([rabbit], {rabbit.position})
+            if rabbit.position == (70, 64):
+                break
+        self.assertEqual(rabbit.position, (70, 64))         # ci è corso dritto
+        world.daytime_actions([rabbit], {rabbit.position})
+        self.assertEqual(world.carote, set())                # e l'ha mangiata
+        rabbit.inappetente_fino = world.tick + 10            # chi non può mangiare non la cerca
+        world.carote = {(75, 64)}
+        with patch.object(world, "direction_toward_carrot") as cerca:
+            world.daytime_actions([rabbit], {rabbit.position})
+        cerca.assert_not_called()
+
+    def test_reflexes_answer_each_attack_in_the_hit_region(self):
+        import aiutante
+        world = World(survival=True)
+        world.rabbits = [world.new_rabbit(64, 5)]               # un coniglio a nord
+        casi = {
+            "fuoco": {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}},
+            "rimuovi_erba": {"tool": "concime", "args": {"regione": "nord"}},
+            "terremoto": {"tool": "scava_tane", "args": {"regione": "nord"}},
+        }
+        for attacco, atteso in casi.items():
+            self.assertEqual(aiutante.riflesso(world, {"tool": attacco, "args": {}}, "nord"), [atteso])
+        siccita = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.assertEqual(aiutante.riflesso(world, siccita, "nord"),
+                         [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": "nord"}}])
+        fuga = aiutante.riflesso(world, {"tool": "epidemia", "args": {}}, "nord")
+        self.assertEqual(fuga[0]["tool"], "portale")
+        self.assertEqual(fuga[0]["args"]["da"], "nord")
+        self.assertNotEqual(fuga[0]["args"]["a"], "nord")
+        pioggia = {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}}
+        self.assertEqual(aiutante.riflesso(world, pioggia, "nord"), [])   # non è un attacco
+        self.assertEqual(aiutante.regione_colpita(world, siccita), "nord")
+        self.assertEqual(aiutante.regione_colpita(world, {"tool": "fuoco", "args": {}}, {(64, 5), (64, 120)}),
+                         "nord")                                # dove ci sono i conigli colpiti
+
+    def test_local_helper_reads_ollama_tool_calls(self):
+        import aiutante
+        risposta = {"message": {"content": "", "tool_calls": [
+            {"function": {"name": "concime", "arguments": {"regione": "sud", "racconto": "Ciao."}}}]}}
+        with patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(risposta).encode())) as apri, \
+                patch.object(aiutante, "LOG", aiutante.LOG.parent / "log_test_locale.jsonl"):
+            chiamate = aiutante.llm_da_testo("stato", con_racconto=True, locale="")
+        self.addCleanup(lambda: (aiutante.LOG.parent / "log_test_locale.jsonl").unlink(missing_ok=True))
+        self.assertEqual(chiamate, [{"tool": "concime", "args": {"regione": "sud"}}])
+        self.assertEqual(aiutante.llm_da_testo.ultima["racconto"], "Ciao.")
+        corpo = json.loads(apri.call_args.args[0].data)
+        self.assertEqual(corpo["model"], aiutante.MODELLO_LOCALE)
+        self.assertTrue(corpo["tools"])
+
+    def test_wandering_rabbits_head_for_the_emptiest_region(self):
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        world.tick = SEASON_DAYS * TICKS_PER_DAY
+        sazio = world.new_rabbit(64, 20)
+        folla = [world.new_rabbit(x, 5) for x in range(40, 90, 5)]   # il nord è affollato
+        world.rabbits = [sazio, *folla]
+        with patch.object(world.rng, "random", return_value=0.1):   # sceglie la zona vuota
+            self.assertNotEqual(world.wander_direction(sazio), 0)  # non va a nord
+
+    def test_long_jump_stops_before_obstacles(self):
+        world = World(survival=True)
+        world.tiles = [[Terrain.SHORT_GRASS] * world.width for _ in range(world.height)]
+        rabbit = world.new_rabbit(10, 10)
+        world.tiles[10][13] = Terrain.WATER
+        self.assertTrue(world.try_move(rabbit, {rabbit.position}, direction=1, distance=3))
+        self.assertEqual(rabbit.position, (12, 10))          # si ferma prima dell'acqua
 
     def test_carrots_are_rare_and_stop_hunger_for_five_ticks(self):
-        from azioni import CAROTE_AL_GIORNO, PASSI_CAROTA, consumo_fame, nascono_carote
+        from azioni import PASSI_CAROTA, PROBABILITA_CAROTA, consumo_fame, nascono_carote
         world = World(survival=True)
-        nascono_carote(world)
-        self.assertEqual(len(world.carote), CAROTE_AL_GIORNO)
+        with patch.object(world.rng, "random", return_value=PROBABILITA_CAROTA):
+            nascono_carote(world)                            # oltre la probabilità: niente
+        self.assertEqual(world.carote, set())
+        nascono_carote_ok = PROBABILITA_CAROTA - 0.01
+        with patch.object(world.rng, "random", return_value=nascono_carote_ok):
+            nascono_carote(world)
+        self.assertEqual(len(world.carote), 1)
         carota = next(iter(world.carote))
         rabbit = world.new_rabbit(*carota)
         world.rabbits = [rabbit]
@@ -1289,7 +1446,8 @@ class GuardrailTests(unittest.TestCase):
 
         for evita_acqua in (True, False):
             with self.subTest(evita_acqua=evita_acqua):
-                game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+                # tick lento: durante il volo della meteora il mondo non deve avanzare
+                game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True, tick_ms=3000)
                 self.addCleanup(game.executor.shutdown)
                 self.addCleanup(game.executor_aiutante.shutdown)
                 game.world.rabbits = [game.world.new_rabbit(0, 0), game.world.new_rabbit(127, 127)]
@@ -1321,6 +1479,95 @@ class GuardrailTests(unittest.TestCase):
             game.in_attesa[2].result(timeout=2)
             game.applica_comando()
         return json.loads(apri.call_args.args[0].data)
+
+    def test_l_aiutante_reagisce_a_un_attacco_poi_va_in_ricarica(self):
+        from aiutante import RICARICA_RIFLESSO
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        self.assertIn("riflesso contro cambia_meteo a nord", game.messaggi_aiutante[0])
+        self.assertEqual(game.world.meteo["nord"], "normale")      # la siccità è già tolta
+        self.assertEqual(game.riflesso_pronto_dal, game.world.tick + RICARICA_RIFLESSO)
+        self.assertEqual(game.memoria.diario[-1]["racconto"], "riflesso")
+        self.invia_risposta(game, "proponi", [attacco])             # subito di nuovo: in ricarica
+        self.assertIn("in ricarica", game.messaggi_aiutante[0])
+        self.assertEqual(game.world.meteo["nord"], "siccita")
+
+    def test_la_cronaca_apre_il_banner_e_ferma_il_gioco(self):
+        import pygame
+        from game import Game
+
+        richieste = []
+
+        def narratore(fatti):
+            richieste.append(fatti)
+            return "Ti racconto la settimana."
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True, narratore=narratore)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        # al passo 0 le regole hanno già agito e la cronaca è in scrittura
+        game.cronaca_in_attesa[-1].result(timeout=2)
+        game.applica_cronaca()
+        self.assertIn("Azione del turno", richieste[0])
+        self.assertIn("Perché:", richieste[0])                     # il motivo delle regole
+        self.assertEqual(game.cronaca_aperta, (1, "Ti racconto la settimana."))
+        self.assertTrue(game.paused)
+        tick = game.world.tick
+        game.update(5000)
+        self.assertEqual(game.world.tick, tick)                    # fermo finché il banner è aperto
+        game.event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0))
+        self.assertIsNone(game.cronaca_aperta)
+        self.assertFalse(game.paused)                              # riprende com'era
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        fatti = "\n".join(game.cronista.fatti)
+        self.assertIn("Attacco del giocatore: cambia_meteo(evento=siccita, regione=nord) a nord", fatti)
+        self.assertIn("Riflesso dell'aiutante: cambia_meteo(evento=normale, regione=nord)", fatti)
+        self.assertEqual(len(richieste), 1)                        # i riflessi non chiamano l'LLM
+
+    def test_il_banner_si_chiude_con_un_clic_sulla_mappa_e_rispetta_la_pausa(self):
+        import pygame
+        from game import MAP_VIEW, Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        game.paused = True                                         # il giocatore aveva messo in pausa
+        game.apri_cronaca(3, "Testo.")
+        game.event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=MAP_VIEW.center))
+        self.assertIsNone(game.cronaca_aperta)
+        self.assertTrue(game.paused)                               # resta in pausa
+
+    def test_una_cronaca_della_partita_di_prima_non_si_apre(self):
+        from concurrent.futures import Future
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        vecchia = Future()
+        vecchia.set_result("Cronaca vecchia.")
+        mondo_vecchio = game.world
+        game.reset()
+        game.cronaca_in_attesa = (mondo_vecchio, 1, vecchia)
+        game.applica_cronaca()
+        self.assertIsNone(game.cronaca_aperta)
+
+    def test_senza_aiutante_nessun_riflesso(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True,
+                    aiuto=(lambda world, memoria: [], "nessuno", False))
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        self.assertEqual(game.world.meteo["nord"], "siccita")
 
     def test_il_rettangolo_esplicito_congela_solo_l_acqua_al_suo_interno(self):
         from game import Game

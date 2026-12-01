@@ -1332,14 +1332,15 @@ def ricrescita_sparsa(world):
     return n
 
 
-CAROTE_AL_GIORNO = 1   # nella sfida: rare
+PROBABILITA_CAROTA = 0.3   # nella sfida: all'alba nasce una carota con probabilità 30% (circa una ogni 3 giorni)
 PASSI_CAROTA = 5       # chi mangia una carota non consuma cibo per 5 passi
 
 
 def nascono_carote(world):
-    """All'alba nascono CAROTE_AL_GIORNO carote su celle d'erba a caso (non acqua,
-    non terra sterile, non dove ce n'è già una). Restano finché qualcuno le mangia."""
-    for _ in range(CAROTE_AL_GIORNO):
+    """All'alba, con probabilità PROBABILITA_CAROTA, nasce una carota su una cella
+    d'erba a caso (non acqua, non terra sterile, non dove ce n'è già una).
+    Resta finché qualcuno la mangia."""
+    if world.rng.random() < PROBABILITA_CAROTA:
         for _ in range(20):   # qualche tentativo per trovare una cella d'erba
             x, y = world.rng.randrange(world.width), world.rng.randrange(world.height)
             if world.tiles[y][x] in (Terrain.TALL_GRASS, Terrain.SHORT_GRASS) and (x, y) not in world.carote:

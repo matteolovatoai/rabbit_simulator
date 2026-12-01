@@ -127,11 +127,15 @@ Dopo le azioni e le nascite, ogni coniglio già attivo consuma 5 punti di cibo c
 
 Si usano soltanto le quattro direzioni cardinali. I bordi della matrice bloccano il movimento: non si passa al lato opposto. Una cella d'acqua o occupata da un altro coniglio è bloccata.
 
-Nei giorni di vita 1 e 2 il movimento copre 1 tile. Nei giorni 3, 4 e 5 la distanza è scelta casualmente tra 1 e 2 tile. Dal giorno 6 torna a 1 tile. La distanza non supera mai quella che separa il coniglio dalla cella d'erba scelta.
+Nei giorni di vita 1 e 2 il movimento verso l'erba copre 1 tile. Da adulto (dal giorno 3) la distanza è scelta casualmente tra 1 e 3 tile. La distanza non supera mai quella che separa il coniglio dalla cella d'erba scelta.
+
+Nella sfida, chi ha almeno 75 punti di cibo non cerca l'erba ma gira per la mappa: tiene una direzione, la cambia con probabilità 5% a passo (l'80% delle volte verso la regione meno affollata, altrimenti a caso) e salta da 1 a 3 tile. Mangia l'erba su cui passa solo se ha meno di 90 punti. Sotto i 75 punti torna a cercare l'erba alta più vicina.
+
+Nella sfida contano anche i vicini, cioè gli altri conigli entro 5 tile in orizzontale e in verticale. Un adulto fertile (giorni 3-7) senza vicini cerca di partorire: non gira, mangia l'erba su cui si trova e va verso l'erba alta, perché la nascita richiede un pasto. Un coniglio con almeno 8 vicini e almeno 50 punti di cibo si allontana dal gruppo invece di mangiare: si muove nella direzione opposta al centro dei vicini, saltando da 1 a 3 tile da adulto. Le carote e, d'inverno, la tana hanno la precedenza.
 
 Quando il coniglio non mangia, la direzione è quella del primo passo del percorso più breve verso la cella di erba alta più vicina raggiungibile. Il percorso usa le quattro direzioni e non attraversa acqua, bordi o celle occupate. Se non esiste erba raggiungibile, la prima direzione provata è casuale. In entrambi i casi, se la prima cella in quella direzione è bloccata, si prova la direzione successiva in senso orario, fino a esaurire le quattro possibilità. L'ordine circolare è nord, est, sud, ovest.
 
-Il movimento di due tile è rettilineo e non può saltare ostacoli. Se la prima cella è libera ma la seconda è bloccata, il coniglio si ferma sulla prima: ha effettuato un movimento e non entra nella lista dei bloccati. Non compie un secondo movimento in un'altra direzione nello stesso passo.
+Il movimento di più tile è rettilineo e non può saltare ostacoli. Il coniglio si ferma sull'ultima cella libera prima dell'ostacolo: ha effettuato un movimento e non entra nella lista dei bloccati. Non compie un secondo movimento in un'altra direzione nello stesso passo.
 
 ### 7.2 Secondo controllo dei conigli bloccati
 
@@ -149,7 +153,7 @@ Un coniglio si riproduce da solo se, dal giorno di vita 3 al 7 inclusi, mangia e
 
 Dopo le azioni, il motore cerca una cella adiacente in una delle quattro direzioni cardinali, libera e non acquatica. Se più genitori sono idonei, il motore li valuta in ordine di identificativo. Se ci sono più celle libere intorno a un genitore, sceglie a caso. Se manca spazio, il coniglio conserva il cibo del pasto e servirà un nuovo pasto qualificante per tentare un'altra nascita.
 
-Ogni nascita costa 40 punti di cibo al genitore, che resta fermo fino all'alba successiva. Può comunque mangiare l'erba sulla propria cella secondo le regole del pasto. Il costo della nascita si applica prima del consumo del passo. Con meteo normale, un coniglio con 60 punti sale a 90 dopo il pasto, scende a 50 con la nascita e chiude il passo a 45.
+Ogni nascita costa 40 punti di cibo al genitore, che resta fermo fino all'alba successiva. Nella sfida un parto è una cucciolata di 1 o 2 cuccioli, nelle celle libere attorno al genitore: il secondo cucciolo costa altri 20 punti. Può comunque mangiare l'erba sulla propria cella secondo le regole del pasto. Il costo della nascita si applica prima del consumo del passo. Con meteo normale, un coniglio con 60 punti sale a 90 dopo il pasto, scende a 50 con la nascita e chiude il passo a 45.
 
 Il figlio nasce con 100 punti di cibo, al giorno di vita 1 e con zero pasti. Occupa subito la sua cella e diventa attivo dal passo successivo.
 

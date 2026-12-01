@@ -46,7 +46,7 @@ BUTTONS = (
     (pygame.K_F3, pygame.Rect(RIGHT_BUTTON_X, 92, BUTTON_WIDTH, 30), "F3  Un tick"),
     (pygame.K_F5, pygame.Rect(CONTROLS_X, 130, BUTTON_WIDTH, 30), "F5  Ricomincia"),
 )
-DEFAULT_TICK_MS = 3000
+DEFAULT_TICK_MS = 500
 FAST_TICK_MS = 250
 SLOW_TICK_MS = 5000
 SPEED_STEP_MS = 250
@@ -154,6 +154,7 @@ def prepara_aiutante(scelta: str, modello: str | None = None):
     Con l'LLM la funzione riceve lo stato del mondo e la memoria già in testo
     e gira in un thread; con le regole riceve il mondo e gira subito nel
     thread del gioco.
+    Con "locale" l'LLM è quello di Ollama sul PC (modello: --modello-locale).
     Se l'LLM non è disponibile, il gioco usa l'aiutante a regole.
     """
     if scelta == "llm":
@@ -170,6 +171,18 @@ def prepara_aiutante(scelta: str, modello: str | None = None):
         except Exception as errore:
             logging.warning("LLM non disponibile per l'aiutante, uso le regole: %s", errore)
             return aiutante.regole, "regole: LLM non disponibile", False
+    if scelta == "locale":
+        if not aiutante.ollama_pronto(modello):
+            logging.warning("Ollama non disponibile per l'aiutante, uso le regole")
+            return aiutante.regole, "regole: Ollama non disponibile", False
+        aiutante.LOG = HELPER_LOG
+
+        def locale(testo: str):
+            chiamate = aiutante.llm_da_testo(testo, con_racconto=True, locale=modello or "")
+            ultima = aiutante.llm_da_testo.ultima
+            return chiamate, ultima.get("errore") or ultima.get("racconto") or ultima.get("testo", "")
+
+        return locale, "LLM locale", True
     if scelta == "nessuno":
         return aiutante.nessuno, "nessuno", False
     return aiutante.regole, "regole", False
@@ -360,6 +373,7 @@ class Game:
         if self.sfida_guardrail:
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         for chiamata in chiamate:
+            colpita = self.regione_dell_attacco(chiamata)
             if self.eventi_divini:
                 effetti = []
                 esito = esegui_comando_divino(self.world, chiamata, poteri_distruttivi=self.sfida_guardrail,
@@ -373,6 +387,8 @@ class Game:
             else:
                 esito = esegui(self.world, chiamata)
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
+            if esito["eseguita"] and colpita is not None:
+                self.reagisci(chiamata, colpita)
             if chiamata["tool"] == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
@@ -467,6 +483,40 @@ class Game:
             self.turno_in_ritardo = False
             self.turno_aiutante()
 
+    def regione_dell_attacco(self, chiamata):
+        """Prima che l'attacco parta: la regione dove farà più danno, o None se
+        non è un attacco o se l'aiutante non c'è."""
+        if self.nome_aiutante == "nessuno" or aiutante.tipo_di_attacco(chiamata) is None:
+            return None
+        try:
+            area = anteprima_comandi_divini(self.world, [chiamata]) if self.eventi_divini else None
+        except (ValueError, KeyError, TypeError):
+            area = None
+        return aiutante.regione_colpita(self.world, chiamata, area)
+
+    def reagisci(self, attacco, regione: str):
+        """Il riflesso dell'aiutante: una contromossa subito, al massimo una al giorno."""
+        if self.world.finished:
+            return
+        giorno = self.world.tick // TICKS_PER_DAY + 1
+        nome = attacco["tool"]
+        if self.world.tick < self.riflesso_pronto_dal:
+            rimasti = self.riflesso_pronto_dal - self.world.tick
+            self.messaggi_aiutante = [f"Aiutante, giorno {giorno}: niente riflesso contro {nome}, "
+                                      f"in ricarica ({rimasti} tick)."]
+            return
+        chiamate = aiutante.riflesso(self.world, attacco, regione)
+        if not chiamate:
+            return
+        accaduto = f"Attacco del giocatore: {nome} a {regione}."
+        esito = esegui(self.world, chiamate[0], STRUMENTI_AIUTANTE)
+        effetto = esito["messaggio"] if esito["eseguita"] else f"rifiutato: {esito['messaggio']}"
+        if esito["eseguita"]:
+            self.riflesso_pronto_dal = self.world.tick + aiutante.RICARICA_RIFLESSO
+        self.memoria.registra(self.world, accaduto, chiamate[0], effetto, "riflesso")
+        self.messaggi_aiutante = [f"Aiutante, giorno {giorno}: riflesso contro {nome} a {regione}.",
+                                  f"→ {effetto}"]
+
     def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
         """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
         il racconto (con l'LLM) e l'effetto."""
@@ -510,7 +560,9 @@ class Game:
         self.memoria = aiutante.Memoria()
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
         self.turno_in_ritardo = False
-        self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"]
+        self.riflesso_pronto_dal = 0   # passo da cui l'aiutante può di nuovo reagire a un attacco
+        self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"
+                                  + (" e reagisce agli attacchi" if self.nome_aiutante != "nessuno" else "")]
         # la mappa parte senza erba alta: senza un intervento subito i conigli
         # muoiono di fame prima del primo turno (giorno 6), quindi l'aiutante agisce anche ora
         self.turno_aiutante()
@@ -1617,10 +1669,11 @@ def main():
     parser.add_argument(
         "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
     )
-    parser.add_argument("--modello-locale", help="modello Ollama per i comandi divini")
+    parser.add_argument("--modello-locale", help="modello Ollama per i comandi divini e l'aiutante locale")
     parser.add_argument(
-        "--aiutante", choices=("llm", "regole", "nessuno"), default="regole",
-        help="chi aiuta i conigli ogni 5 giorni: regole (predefinito), LLM con memoria o nessuno",
+        "--aiutante", choices=("regole", "locale", "llm", "nessuno"), default="regole",
+        help="chi aiuta i conigli ogni 5 giorni: regole (predefinito), LLM locale con Ollama "
+             "(senza Ollama le regole), LLM con Groq o nessuno. Tranne nessuno, reagisce anche agli attacchi",
     )
     options = parser.parse_args()
     tick_ms = options.tick_seconds * 1000
@@ -1635,7 +1688,8 @@ def main():
 
     modello_chat = options.modello_locale if options.interprete == "ollama" else options.modello
     interprete, nome_interprete = prepara_interprete(options.interprete, modello_chat)
-    aiuto = prepara_aiutante(options.aiutante, options.modello)
+    aiuto = prepara_aiutante(options.aiutante,
+                             options.modello_locale if options.aiutante == "locale" else options.modello)
     pygame.display.init()
     pygame.font.init()
     game = None

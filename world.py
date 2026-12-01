@@ -13,9 +13,15 @@ DISPERSAL_CHANCE = 0.5      # nella sfida, metà dei giovani lascia la colonia
 DISPERSAL_MIN_FOOD = 40     # sotto questo cibo il giovane torna a cercare erba
 DISPERSAL_REACH = 30        # celle che un giovane percorre in 3 giorni (2 a passo)
 BURROW_SEARCH = 40          # d'inverno un coniglio cerca una tana libera entro 40 passi
+NEIGHBOUR_RADIUS = 5        # vicini: conigli entro 5 celle in orizzontale e in verticale
+CROWD_LIMIT = 8             # con almeno 8 vicini il coniglio si allontana dal gruppo
+CARROT_SEARCH = 20          # un coniglio corre verso una carota entro 20 passi
 BURROW_HUNGER = 50          # d'inverno va nella tana chi ha meno di 50 di cibo
-HUNGRY_FOOD = 90            # sotto 90 di cibo si va verso l'erba più vicina; sopra si gira
-WANDER_TURN = 0.2           # chi gira cambia direzione con probabilità 20% a passo
+HUNGRY_FOOD = 75            # sotto 75 di cibo si va verso l'erba più vicina; sopra si gira
+WANDER_TURN = 0.05          # chi gira cambia direzione con probabilità 5% a passo
+WANDER_MAX_JUMP = 3         # chi gira salta da 1 a 3 celle a passo
+WANDER_EAT_BELOW = 90       # chi gira mangia l'erba su cui passa solo sotto 90 di cibo
+WANDER_TO_EMPTY = 0.8       # quando cambia direzione, l'80% delle volte va verso la zona meno affollata
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
 ILLNESS_RISK = 2
 OLD_AGE_DAY = 16
@@ -70,6 +76,8 @@ WINTER_HUNGER_PER_TICK = 15
 FOOD_PER_MEAL = 30
 BIRTH_MIN_FOOD = 90
 BIRTH_FOOD_COST = 40
+LITTER_MAX = 2              # nella sfida un parto fa 1 o 2 cuccioli
+LITTER_EXTRA_COST = 20      # ogni cucciolo oltre il primo costa altri 20 di cibo
 
 DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 logger = logging.getLogger(__name__)
@@ -418,8 +426,10 @@ class World:
             x, y = rabbit.x + dx, rabbit.y + dy
             if not self.is_free(x, y, occupied):
                 continue
-            ingresso = (x, y)
-            if ingresso not in self.portali and distance == 2 and self.is_free(x + dx, y + dy, occupied):
+            # il salto continua finché la cella dopo è libera; si ferma sull'ingresso di un portale
+            for _ in range(distance - 1):
+                if (x, y) in self.portali or not self.is_free(x + dx, y + dy, occupied):
+                    break
                 x, y = x + dx, y + dy
             self.sposta_coniglio(rabbit, (x, y), occupied)
             logger.info("tick %d · coniglio %d · movimento %s → %s", self.tick, rabbit.id,
@@ -465,9 +475,15 @@ class World:
         self.rng.shuffle(active)
         blocked = []
         winter_burrows = self.season == "Inverno" and bool(self.tane)
+        neighbours = self.neighbours(active) if self.survival else {}
         for rabbit in active:
             disorientato = self.tick < rabbit.disorientato_fino
             puo_mangiare = self.tick >= rabbit.inappetente_fino
+            count, away = neighbours.get(rabbit.id, (None, None))
+            # nella sfida un adulto fertile senza vicini cerca di partorire: mangia e cerca erba
+            breeder = (count == 0 and MATURE_AGE <= rabbit.age(self.tick) < REPRODUCTION_END_AGE)
+            # in un gruppo numeroso chi non ha troppa fame se ne va invece di mangiare
+            crowded = count is not None and count >= CROWD_LIMIT and rabbit.food >= BURROW_HUNGER
             if winter_burrows and rabbit.position in self.tane and not disorientato:
                 continue   # d'inverno chi è nella tana ci resta fino alla primavera
             if puo_mangiare and rabbit.position in self.carote:
@@ -478,6 +494,10 @@ class World:
                 puo_mangiare and self.tiles[rabbit.y][rabbit.x] is Terrain.TALL_GRASS
                 and (rabbit.last_meal is None or self.tick - rabbit.last_meal >= 2)
             )
+            wanders = self.survival and rabbit.food >= HUNGRY_FOOD and not breeder
+            if wanders:   # chi gira non si ferma a ogni ciuffo: mangia solo sotto WANDER_EAT_BELOW
+                can_eat = can_eat and rabbit.food < WANDER_EAT_BELOW
+            can_eat = can_eat and not crowded
             if can_eat and (rabbit.food < 100 or self.rng.random() < 0.5):
                 self.tiles[rabbit.y][rabbit.x] = Terrain.SHORT_GRASS
                 self.terrain_version += 1
@@ -493,7 +513,17 @@ class World:
                 self.try_move(rabbit, occupied, self.rng.randrange(len(DIRECTIONS)), 1)
                 continue
             age = rabbit.age(self.tick)
-            distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
+            if self.survival:   # nella sfida un adulto salta da 1 a 3 celle
+                distance = self.rng.randint(1, WANDER_MAX_JUMP) if age >= MATURE_AGE else 1
+            else:               # fuori dalla sfida, 1 o 2 celle solo nei giorni 3-5
+                distance = self.rng.randint(1, 2) if MATURE_AGE <= age < END_OF_LONG_MOVES else 1
+            carrot = self.direction_toward_carrot(rabbit, occupied) if puo_mangiare else None
+            if carrot is not None:   # se può, corre verso la carota più vicina
+                direction, carrot_distance = carrot
+                step = min(distance, carrot_distance)
+                if not self.try_move(rabbit, occupied, direction, step):
+                    blocked.append((rabbit, direction, step))
+                continue
             hungry = rabbit.food < BURROW_HUNGER
             burrow = self.direction_toward_burrow(rabbit, occupied) if winter_burrows and hungry else None
             if burrow is not None:   # d'inverno chi ha fame va verso la tana libera più vicina
@@ -507,10 +537,15 @@ class World:
                 if not self.try_move(rabbit, occupied, direction, 2):
                     blocked.append((rabbit, direction, 2))
                 continue
-            if self.survival and rabbit.food >= HUNGRY_FOOD:
+            if crowded:   # si allontana dal centro dei vicini
+                if not self.try_move(rabbit, occupied, away, distance):
+                    blocked.append((rabbit, away, distance))
+                continue
+            if self.survival and rabbit.food >= HUNGRY_FOOD and not breeder:
                 if rabbit.wander is None or self.rng.random() < WANDER_TURN:
-                    rabbit.wander = self.rng.randrange(len(DIRECTIONS))
-                if not self.try_move(rabbit, occupied, rabbit.wander, 1):
+                    rabbit.wander = self.wander_direction(rabbit)
+                jump = self.rng.randint(1, WANDER_MAX_JUMP)
+                if not self.try_move(rabbit, occupied, rabbit.wander, jump):
                     rabbit.wander = None   # bloccato: al prossimo passo un'altra direzione
                 continue
             target = self.direction_toward_grass(rabbit, occupied)
@@ -530,13 +565,28 @@ class World:
         """Direzione e distanza verso la cella di tana libera più vicina, entro
         BURROW_SEARCH passi. Stessa ricerca in ampiezza dell'erba; None se non
         c'è una tana libera raggiungibile."""
+        return self.direction_toward(rabbit, occupied, self.tane, BURROW_SEARCH)
+
+    def direction_toward_carrot(self, rabbit: Rabbit,
+                                occupied: set[tuple[int, int]]) -> tuple[int, int] | None:
+        """Direzione e distanza verso la carota più vicina, entro CARROT_SEARCH
+        passi; None se non ce n'è una raggiungibile."""
+        x, y = rabbit.position
+        if not any(abs(cx - x) + abs(cy - y) <= CARROT_SEARCH for cx, cy in self.carote):
+            return None   # nessuna carota abbastanza vicina: si evita la ricerca
+        return self.direction_toward(rabbit, occupied, self.carote, CARROT_SEARCH)
+
+    def direction_toward(self, rabbit: Rabbit, occupied: set[tuple[int, int]],
+                         targets, limit: int) -> tuple[int, int] | None:
+        """Direzione e distanza verso la cella di targets più vicina, entro
+        limit passi, con la ricerca in ampiezza sulle quattro direzioni."""
         start = rabbit.position
         queue = deque([start])
         first_step: dict[tuple[int, int], int] = {}
         distance = {start: 0}
         while queue:
             x, y = queue.popleft()
-            if distance[(x, y)] >= BURROW_SEARCH:
+            if distance[(x, y)] >= limit:
                 continue
             for index, (dx, dy) in enumerate(DIRECTIONS):
                 nx, ny = x + dx, y + dy
@@ -544,7 +594,7 @@ class World:
                     continue
                 distance[(nx, ny)] = distance[(x, y)] + 1
                 first_step[(nx, ny)] = first_step.get((x, y), index)
-                if (nx, ny) in self.tane:
+                if (nx, ny) in targets:
                     return first_step[(nx, ny)], distance[(nx, ny)]
                 queue.append((nx, ny))
         return None
@@ -569,6 +619,42 @@ class World:
             return None
         return rabbit.dispersal
 
+    def neighbours(self, rabbits: list[Rabbit]) -> dict[int, tuple[int, int]]:
+        """Per ogni coniglio: quanti altri stanno entro NEIGHBOUR_RADIUS celle
+        (in orizzontale e in verticale) e la direzione che lo allontana dal
+        loro centro. Usa una griglia di caselle per non confrontare tutte le coppie."""
+        size = NEIGHBOUR_RADIUS
+        buckets: dict[tuple[int, int], list[Rabbit]] = {}
+        for rabbit in rabbits:
+            buckets.setdefault((rabbit.x // size, rabbit.y // size), []).append(rabbit)
+        result = {}
+        for rabbit in rabbits:
+            bx, by = rabbit.x // size, rabbit.y // size
+            count = sum_dx = sum_dy = 0
+            for cx in (bx - 1, bx, bx + 1):
+                for cy in (by - 1, by, by + 1):
+                    for other in buckets.get((cx, cy), ()):
+                        dx, dy = other.x - rabbit.x, other.y - rabbit.y
+                        if other is not rabbit and abs(dx) <= size and abs(dy) <= size:
+                            count += 1
+                            sum_dx += dx
+                            sum_dy += dy
+            if sum_dx == sum_dy == 0:
+                away = self.rng.randrange(len(DIRECTIONS))
+            elif abs(sum_dx) >= abs(sum_dy):
+                away = 3 if sum_dx > 0 else 1      # i vicini sono a est: va a ovest, e viceversa
+            else:
+                away = 0 if sum_dy > 0 else 2      # i vicini sono a sud: va a nord, e viceversa
+            result[rabbit.id] = (count, away)
+        return result
+
+    def wander_direction(self, rabbit: Rabbit) -> int:
+        """La nuova direzione di chi gira: di solito (WANDER_TO_EMPTY) verso la
+        zona meno affollata, così la colonia si allarga sulla mappa; se no a caso."""
+        if self.rng.random() < WANDER_TO_EMPTY:
+            return self.crowd_free_direction(rabbit)
+        return self.rng.randrange(len(DIRECTIONS))
+
     def crowd_free_direction(self, rabbit: Rabbit) -> int:
         """La direzione che, DISPERSAL_REACH celle più in là, porta nella
         regione con meno conigli. A parità si sceglie a caso."""
@@ -589,13 +675,17 @@ class World:
             spaces = [(rabbit.x + dx, rabbit.y + dy) for dx, dy in DIRECTIONS]
             free = [(x, y) for x, y in spaces if self.is_free(x, y, occupied)]
             if free:
-                child = self.new_rabbit(*self.rng.choice(free))
-                newborns.append(child)
-                occupied.add(child.position)
-                rabbit.food -= BIRTH_FOOD_COST
+                # nella sfida un parto è una cucciolata da 1 a LITTER_MAX, finché ci sono celle libere
+                litter = self.rng.randint(1, LITTER_MAX) if self.survival else 1
+                cells = self.rng.sample(free, min(litter, len(free)))
+                for cell in cells:
+                    child = self.new_rabbit(*cell)
+                    newborns.append(child)
+                    occupied.add(child.position)
+                    logger.info("tick %d · coniglio %d · nascita del coniglio %d in %s",
+                                self.tick, rabbit.id, child.id, child.position)
+                rabbit.food -= BIRTH_FOOD_COST + LITTER_EXTRA_COST * (len(cells) - 1)
                 rabbit.movement_blocked_until = (self.tick // TICKS_PER_DAY + 1) * TICKS_PER_DAY
-                logger.info("tick %d · coniglio %d · nascita del coniglio %d in %s",
-                            self.tick, rabbit.id, child.id, child.position)
         self.births += len(newborns)
         return newborns
 

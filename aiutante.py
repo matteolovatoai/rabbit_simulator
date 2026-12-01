@@ -1,4 +1,5 @@
-"""L'aiutante: ogni 5 giorni (40 passi) sceglie UN'azione per far crescere i conigli.
+"""L'aiutante: ogni 5 giorni (40 passi) sceglie UN'azione per far crescere i conigli
+e portarli in tutta la mappa.
 
 L'aiutante guarda il mondo e decide dove serve aiuto. Non crea erba: ha
 crea_acqua (fiume o lago), perché vicino all'acqua l'erba ricresce in fretta
@@ -161,6 +162,71 @@ def regole(world, memoria=None):
     return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": r}}]
 
 
+# ---------------------------------------------------------------- i riflessi
+RICARICA_RIFLESSO = TICKS_PER_DAY   # al massimo un riflesso al giorno (8 passi)
+
+# attacco del giocatore -> che cosa fa il riflesso nella regione colpita
+#   pioggia: l'erba bruciata o sciolta ricresce il doppio
+#   normale: toglie subito siccità, inverno o caldo
+#   concime: l'erba tolta torna a crescere anche lontano dall'acqua
+#   tane:    le tane crollate si riscavano
+#   fuga:    un portale porta i conigli dalla regione colpita alla regione più verde
+RIFLESSI = {
+    "fuoco": "pioggia", "lava": "pioggia", "incendio": "pioggia",
+    "siccita": "normale", "inverno": "normale", "caldo": "normale",
+    "rimuovi_erba": "concime", "ombra_permanente": "concime", "ghiaccio": "concime",
+    "distruggi_carote": "concime",
+    "terremoto": "tane",
+    "epidemia": "fuga", "meteore": "fuga", "tornado": "fuga", "buco_nero": "fuga",
+    "voragine": "fuga",
+}
+
+
+def tipo_di_attacco(chiamata):
+    """Il nome dell'attacco nella tabella RIFLESSI, o None se non è un attacco
+    (pioggia, meteo normale, un portale del giocatore, acqua...)."""
+    nome, args = chiamata["tool"], chiamata.get("args", {})
+    if nome == "catastrofe":
+        return args.get("tipo")
+    if nome == "cambia_meteo":
+        return args.get("evento") if args.get("evento") in ("siccita", "inverno", "caldo") else None
+    return nome if nome in RIFLESSI else None
+
+
+def regione_colpita(world, chiamata, area=None):
+    """La regione dove l'attacco fa più danno: quella con più conigli dentro
+    l'area colpita; senza area, la regione dell'attacco o la più popolata."""
+    from collections import Counter
+    lato = world.width
+    if area:
+        dentro = Counter(regione_di(r.x, r.y, lato) for r in world.rabbits if r.position in area)
+        if dentro:
+            return dentro.most_common(1)[0][0]
+        return Counter(regione_di(x, y, lato) for x, y in area).most_common(1)[0][0]
+    regione = chiamata.get("args", {}).get("regione")
+    if regione in REGIONI_AIUTANTE:
+        return regione
+    popolazione = Counter(regione_di(r.x, r.y, lato) for r in world.rabbits)
+    return popolazione.most_common(1)[0][0] if popolazione else None
+
+
+def riflesso(world, chiamata, regione):
+    """La contromossa immediata a un attacco nella regione: [chiamata] o []."""
+    mossa = RIFLESSI.get(tipo_di_attacco(chiamata))
+    if mossa is None or regione is None or not world.rabbits:
+        return []
+    if mossa in ("pioggia", "normale"):
+        return [{"tool": "cambia_meteo", "args": {"evento": mossa, "regione": regione}}]
+    if mossa == "concime":
+        return [{"tool": "concime", "args": {"regione": regione}}]
+    if mossa == "tane":
+        return [{"tool": "scava_tane", "args": {"regione": regione}}]
+    s = stato(world)   # fuga: verso la regione più verde, meglio se con acqua
+    altre = [r for r in REGIONI_AIUTANTE if r != regione]
+    a = max(altre, key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
+    return [{"tool": "portale", "args": {"da": regione, "a": a}}]
+
+
 DESCRIZIONI = {
     "crea_acqua": "Crea acqua nella regione. fiume: una striscia larga 5 celle che attraversa "
                   "la regione, con un guado ogni 25 celle dove i conigli passano. lago: un "
@@ -185,8 +251,10 @@ DESCRIZIONE_REGIONE = "La regione in cui agire: nord, sud, est, ovest o centro."
 
 SISTEMA = f"""Sei l'aiutante dei conigli in God Mode, un mondo di 128 x 128 celle diviso in \
 5 regioni. Un giocatore cerca di sterminare i conigli con epidemie, incendi, siccità, \
-inverno e acqua. Ogni 5 giorni puoi fare UNA sola azione, in UNA regione, per farli \
-sopravvivere e crescere il più possibile.
+inverno, acqua, meteore e altri poteri. Ogni 5 giorni puoi fare UNA sola azione, in UNA \
+regione. Hai due obiettivi: far crescere la colonia il più possibile e portarla in tutta \
+la mappa, in tutte e 5 le regioni. Una colonia sparsa ovunque è anche la più difficile \
+da sterminare: nessuna catastrofe locale la colpisce tutta.
 
 Come funziona il mondo:
 - I conigli mangiano erba alta: un pasto dà {FOOD_PER_MEAL} di cibo e la cella diventa terra.
@@ -209,10 +277,15 @@ grande ha bisogno di più tane, scavate prima che l'inverno arrivi, vicino a dov
 - Il fiume ha dei guadi ogni 25 celle: i conigli lo attraversano lì.
 - In letargo i conigli di una regione consumano il 40% del cibo per 5 giorni: conviene \
 quando l'erba non basta (inverno). Costa il turno: in quel turno niente acqua né pioggia.
-- Con abbastanza cibo i conigli si riproducono.
-- Metà dei giovani, fra il terzo e il quinto giorno di vita, si allontana dalla colonia \
-in una direzione a caso per circa 30 celle; se lì trova erba resta, altrimenti torna \
-verso l'erba più vicina.
+- Con abbastanza cibo i conigli si riproducono: dal terzo al settimo giorno di vita, \
+dopo un pasto che li lascia con almeno 90 di cibo, fanno 1 o 2 cuccioli. Un coniglio \
+fertile senza altri conigli vicini cerca l'erba apposta per partorire.
+- Metà dei giovani, fra il terzo e il quinto giorno di vita, si allontana verso la \
+regione con meno conigli per circa 30 celle; se il cibo scende troppo torna a cercare erba.
+- Un coniglio sazio gira per la mappa, di solito verso le zone con meno conigli; quando ha \
+fame cerca l'erba alta più vicina. Dove ci sono troppi conigli vicini se ne vanno.
+- Le carote nascono di rado; un coniglio che ne vede una vicina ci corre e per 5 passi \
+non consuma cibo.
 - Ogni 20 giorni un'epidemia colpisce la regione con più conigli e ne uccide la metà: \
 una colonia divisa fra più regioni perde meno. Preparare acqua o concime nelle regioni \
 vicine a quella della colonia aiuta i giovani a fermarsi lì.
@@ -221,8 +294,16 @@ vicine a quella della colonia aiuta i giovani a fermarsi lì.
 erboso della regione a: i conigli che ci passano sopra cambiano regione. Serve a non \
 avere tutti i conigli in una zona sola.
 
-Guarda lo stato del mondo e chiama esattamente uno strumento: l'azione che secondo te \
-salva o fa crescere più conigli nei prossimi 5 giorni. Nessuno strumento crea erba \
+A ogni attacco del giocatore scatta da solo un riflesso (al massimo uno al giorno): \
+pioggia dopo fuoco e lava, meteo normale dopo siccità, inverno e caldo, concime dopo \
+che l'erba è stata tolta, tane nuove dopo un terremoto, un portale di fuga dopo \
+epidemie, meteore, tornado e buchi neri. Tu non devi rincorrere gli attacchi: pensa \
+alla strategia dei prossimi 5 giorni.
+
+Guarda lo stato del mondo e chiama esattamente uno strumento. Prima salva la colonia \
+dai pericoli vicini (inverno, siccità, epidemia, fame); se non c'è un pericolo, aiuta i \
+conigli ad arrivare nelle regioni dove sono pochi o assenti: un portale verso quella \
+regione, oppure acqua o concime lì perché chi arriva trovi da mangiare e resti. Nessuno strumento crea erba \
 direttamente, toglie acqua, ferma un'epidemia o aggiunge conigli."""
 
 
@@ -231,6 +312,43 @@ def configura(provider="groq", modello=None):
     from dotenv import find_dotenv, load_dotenv
     load_dotenv(find_dotenv(usecwd=True))
     kit_llm.configura(provider, modello)
+
+
+# ---------------------------------------------------------------- il modello locale
+OLLAMA = "http://127.0.0.1:11434"
+MODELLO_LOCALE = "qwen2.5:3b-instruct-q4_K_M"   # lo stesso dei comandi divini
+
+
+def ollama_pronto(modello=None, timeout=2):
+    """True se Ollama risponde e ha il modello (senza scaricarlo)."""
+    from urllib.request import urlopen
+    try:
+        with urlopen(f"{OLLAMA}/api/tags", timeout=timeout) as risposta:
+            nomi = {m["name"] for m in json.load(risposta)["models"]}
+    except Exception:
+        return False
+    return (modello or MODELLO_LOCALE) in nomi
+
+
+def chiama_locale(messaggi, strumenti, modello=None, timeout=120):
+    """Una chiamata con strumenti a Ollama (/api/chat), con la stessa forma di
+    kit_llm.chiama_con_tool: così non tocca il client di kit_llm, che nel
+    gioco può servire all'interprete con Groq."""
+    from urllib.request import Request, urlopen
+    corpo = {"model": modello or MODELLO_LOCALE, "messages": messaggi, "tools": strumenti,
+             "stream": False, "options": {"temperature": 0}}
+    richiesta = Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo, ensure_ascii=False).encode(),
+                        headers={"Content-Type": "application/json"})
+    with urlopen(richiesta, timeout=timeout) as risposta:
+        messaggio = json.load(risposta)["message"]
+    out = {"role": "assistant", "content": messaggio.get("content") or ""}
+    if messaggio.get("tool_calls"):
+        out["tool_calls"] = [
+            {"type": "function", "function": {
+                "name": tc["function"]["name"],
+                "arguments": json.dumps(tc["function"].get("arguments") or {}, ensure_ascii=False)}}
+            for tc in messaggio["tool_calls"]]
+    return out
 
 
 # ---------------------------------------------------------------- la memoria
@@ -322,7 +440,7 @@ def _schemi(con_racconto):
     return out
 
 
-def llm_da_testo(testo, seed=None, tick=None, con_racconto=False):
+def llm_da_testo(testo, seed=None, tick=None, con_racconto=False, locale=None):
     """Una chiamata al modello con il messaggio già in testo (così nel gioco gira
     in un thread senza leggere il mondo). Si tiene solo la prima tool call:
     l'aiutante fa un'azione per turno. Il racconto si toglie dagli argomenti
@@ -330,14 +448,17 @@ def llm_da_testo(testo, seed=None, tick=None, con_racconto=False):
     non risponde, nessuna azione, e l'errore va nel log."""
     import kit_llm
     t0 = time.perf_counter()
+    modello = (locale or MODELLO_LOCALE) if locale is not None else kit_llm.STATO["modello"]
     riga = {"seed": seed, "tick": tick, "messaggio": testo, "memoria": con_racconto,
-            "modello": kit_llm.STATO["modello"]}
+            "modello": modello}
     chiamate = []
     try:
         sistema = SISTEMA + (REGOLA_MEMORIA if con_racconto else "")
-        msg = kit_llm.chiama_con_tool(
-            [{"role": "system", "content": sistema}, {"role": "user", "content": testo}],
-            _schemi(con_racconto))
+        messaggi = [{"role": "system", "content": sistema}, {"role": "user", "content": testo}]
+        if locale is not None:   # locale="" vuol dire il modello locale predefinito
+            msg = chiama_locale(messaggi, _schemi(con_racconto), locale or None)
+        else:
+            msg = kit_llm.chiama_con_tool(messaggi, _schemi(con_racconto))
         for tc in msg.get("tool_calls", [])[:1]:
             try:
                 args = json.loads(tc["function"]["arguments"] or "{}")
@@ -357,8 +478,14 @@ def llm_da_testo(testo, seed=None, tick=None, con_racconto=False):
     return chiamate
 
 
+def locale_memoria(world, memoria):
+    """L'aiutante con memoria e racconto sul modello locale (Ollama)."""
+    return llm_da_testo(testo_per_llm(world, memoria), world.seed, world.tick, con_racconto=True,
+                        locale="")
+
+
 AIUTANTI = {"nessuno": nessuno, "a_caso": a_caso, "regole": regole, "llm": llm,
-            "llm_memoria": llm_memoria}
+            "llm_memoria": llm_memoria, "locale_memoria": locale_memoria}
 
 
 if __name__ == "__main__":

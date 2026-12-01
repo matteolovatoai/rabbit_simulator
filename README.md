@@ -30,7 +30,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe game.py
 ~~~
 
-La simulazione parte automaticamente e avanza di un tick ogni 3 secondi. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
+La simulazione parte automaticamente e avanza di un tick ogni mezzo secondo. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
 
 ## La partita
 
@@ -78,6 +78,32 @@ Windows:
 ~~~
 
 A ogni nuova partita viene estratto un seme, che cambia disposizione iniziale e movimenti. Se vuoi riprodurre la stessa partita anche dopo F5, avvia con **--seed 123** o con il seme che leggi in alto nella finestra. **--log-events** mostra pasti, movimenti, nascite e morti nel terminale con tick globale e identificativo del coniglio.
+
+## L'aiutante dei conigli
+
+Contro il giocatore gioca un aiutante che vuole far crescere i conigli e portarli
+in tutta la mappa. Fa due cose:
+
+- **Ogni 5 giorni sceglie una strategia** (acqua, pioggia, concime, tane, letargo,
+  portali). Per default la sceglie l'aiutante a regole, che nelle misure fa
+  crescere e sparge la colonia più dell'LLM locale. Con `--aiutante locale` la
+  sceglie il modello locale di Ollama (se non risponde, si torna alle regole).
+- **A ogni attacco reagisce subito con un riflesso**, al massimo uno al giorno
+  (8 tick di ricarica), nella regione dove l'attacco colpisce più conigli:
+
+| Attacco | Riflesso |
+| --- | --- |
+| fuoco, lava | pioggia |
+| siccità, inverno, caldo | meteo normale |
+| rimozione dell'erba, ombra, ghiaccio, carote distrutte | concime |
+| terremoto | tane nuove |
+| epidemia, meteore, tornado, buco nero, voragine | portale di fuga verso la regione più verde |
+
+La meteora globale non ha riflesso: se colpisce tutti, la partita finisce.
+
+Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
+`llm` (Groq, con la chiave nel `.env`) oppure `nessuno` (né strategia né riflessi).
+`--modello-locale` cambia il modello Ollama sia della chat sia dell'aiutante.
 
 ## Tempo e simulazione
 

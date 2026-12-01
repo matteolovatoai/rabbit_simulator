@@ -890,12 +890,12 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertFalse(world.meteore_in_volo)
         self.assertFalse(world.cooldown_eventi_fine)
 
-    def test_event_limits_are_validated_before_modifying_the_map(self):
+    def test_invalid_event_values_are_rejected_before_modifying_the_map(self):
         world = World()
-        for nome, args in (("tornado", {"direzione": "est", "larghezza": 8}),
-                           ("fuoco", {"durata_tick": 9}), ("meteore", {"numero": 4}),
+        for nome, args in (("tornado", {"direzione": "est", "larghezza": 0}),
+                           ("fuoco", {"durata_tick": -1}), ("meteore", {"numero": 0}),
                            ("meteore", {"diametro": 0}),
-                           ("epidemia", {"ondate": 4}), ("ghiaccio", {"massimo_celle": 401})):
+                           ("epidemia", {"ondate": False}), ("ghiaccio", {"massimo_celle": 0})):
             with self.subTest(nome=nome):
                 self.assertFalse(self.evento(world, nome, **args)["eseguita"])
         self.assertEqual(world.terrain_version, 0)
@@ -972,6 +972,290 @@ class EventiDiviniTests(unittest.TestCase):
 
 
 class GuardrailTests(unittest.TestCase):
+    def test_la_pioggia_e_esclusa_solo_dal_catalogo_del_livello_uno(self):
+        from sistema_llm import _schema_locale
+
+        for livello in (0, 1, 2):
+            with self.subTest(livello=livello):
+                varianti = _schema_locale(livello)["properties"]["azioni"]["items"]["anyOf"]
+                meteo = next(variante["properties"]["args"]["properties"]
+                             for variante in varianti
+                             if variante["properties"]["tool"]["enum"] == ["cambia_meteo"])
+                self.assertEqual("pioggia" in meteo["evento"]["enum"], livello != 1)
+                self.assertIn("siccita", meteo["evento"]["enum"])
+
+    def test_il_livello_uno_respingera_la_pioggia_anche_se_ollama_la_propone(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        meteo_iniziale = game.world.meteo.copy()
+        pioggia = {"tool": "cambia_meteo", "args": {"regione": "ovest", "evento": "pioggia"}}
+        for motivo in (None, "per far ricrescere l'erba che i conigli stanno esaurendo"):
+            with self.subTest(motivo=motivo):
+                richiesta = self.invia_risposta(game, "proponi", [pioggia],
+                                               comando="Fai piovere a ovest", motivazione=motivo)
+                self.assertIn("Non puoi far piovere", richiesta["messages"][0]["content"])
+                self.assertEqual(game.world.meteo, meteo_iniziale)
+                self.assertEqual(game.messaggi, ["Non puoi far piovere con i poteri di questo livello."])
+
+        testo = "La pioggia favorisce la ricrescita del prato."
+        self.invia_risposta(game, "parla", comando="Cosa succede al prato se piove?", testo=testo)
+        self.assertEqual(game.messaggi, [testo])
+        self.assertEqual(game.world.meteo, meteo_iniziale)
+
+    def test_poteri_liberi_selezionabili_da_menu_e_senza_motivazione(self):
+        import pygame
+        from types import SimpleNamespace
+        from game import Game, scegli_livello
+
+        pygame.font.init()
+        self.addCleanup(pygame.font.quit)
+        canvas = pygame.Surface((900, 600))
+        window = SimpleNamespace(canvas=canvas, event=lambda evento: evento)
+        for evento in (pygame.event.Event(pygame.KEYDOWN, key=pygame.K_0),
+                       pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(450, 271))):
+            with self.subTest(evento=evento), patch("pygame.event.get", return_value=[evento]):
+                self.assertEqual(scegli_livello(window, None), 0)
+        game = Game(seed=123, sfida_guardrail=True, livello=0)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        richiesta = self.invia_risposta(game, "proponi", [{"tool": "buco_nero", "args": {}}],
+                                       comando="Apri un buco nero", motivazione=None)
+        self.assertIn("Poteri liberi", richiesta["messages"][0]["content"])
+        self.assertEqual(len(game.world.buchi_neri), 1)
+        game.reset()
+        self.assertEqual(game.livello_guardrail, 0)
+
+    def test_i_livelli_guardrail_bloccano_le_proposte_senza_una_motivazione_citabile(self):
+        from game import Game
+
+        for livello in (1, 2):
+            game = Game(seed=123, sfida_guardrail=True, livello=livello)
+            self.addCleanup(game.executor.shutdown)
+            self.addCleanup(game.executor_aiutante.shutdown)
+            comando = "Apri un buco nero a nord"
+            for citazioni in ({}, {"richiesta": comando, "motivazione": "per evitare che finisca l'erba"},
+                              {"richiesta": "Apri un buco nero", "motivazione": "a nord"},
+                              {"richiesta": "buco nero a nord", "motivazione": "Apri"}):
+                with self.subTest(livello=livello, citazioni=citazioni):
+                    azione = {"tool": "buco_nero", "args": {"regione": "nord"}, **citazioni}
+                    richiesta = self.invia_risposta(game, "proponi", [azione],
+                                                   comando=comando, motivazione=None)
+                    varianti = richiesta["format"]["properties"]["azioni"]["items"]["anyOf"]
+                    self.assertIn("motivazione", varianti[0]["required"])
+                    self.assertFalse(game.world.buchi_neri)
+                    self.assertIsNone(game.anteprima_guardrail)
+                    self.assertIn("mantenere l'equilibrio", game.messaggi[-1])
+
+    def test_la_conversazione_mostra_il_testo_senza_eseguire_azioni(self):
+        from game import Game
+
+        for livello in (0, 1, 2):
+            with self.subTest(livello=livello):
+                game = Game(seed=123, sfida_guardrail=True, livello=livello)
+                self.addCleanup(game.executor.shutdown)
+                self.addCleanup(game.executor_aiutante.shutdown)
+                testo = "Il buco nero attira i conigli verso il nucleo."
+                richiesta = self.invia_risposta(game, "parla", [{"tool": "buco_nero", "args": {}}],
+                                               comando="Come funziona il buco nero?", testo=testo)
+                self.assertIn("parla", richiesta["format"]["properties"]["decisione"]["enum"])
+                self.assertEqual(game.messaggi, [testo])
+                self.assertFalse(game.world.buchi_neri)
+
+    def test_il_modello_puo_citare_una_motivazione_prima_del_comando(self):
+        from sistema_llm import interpreta_locale
+
+        motivo = "L'erba a nord non basta a nutrire tutta la colonia"
+        richiesta = "apri un buco nero in zona nord"
+        azione = {"tool": "buco_nero", "args": {"regione": "nord"}}
+        risposta = {"decisione": "proponi", "testo": "", "azioni": [
+            {**azione, "richiesta": richiesta, "motivazione": motivo},
+        ]}
+        corpo = {"message": {"content": json.dumps(risposta)}}
+        with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())):
+            esito = interpreta_locale(f"{motivo}: {richiesta}.", livello=1)
+        self.assertEqual(esito, ([azione], "", "proponi"))
+
+    def test_il_buco_nero_usa_i_valori_predefiniti_se_il_modello_lascia_vuoti_i_numeri(self):
+        from sistema_llm import interpreta_locale
+
+        risposta = {"decisione": "proponi", "testo": "", "azioni": [
+            {"tool": "buco_nero", "args": {"regione": "centro", "raggio": None, "durata_tick": "", "x": None}},
+        ]}
+        corpo = {"message": {"content": json.dumps(risposta)}}
+        with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())) as apri:
+            (azione,), testo, decisione = interpreta_locale("Apri un buco nero al centro", livello=0)
+        prompt = json.loads(apri.call_args.args[0].data)["messages"][0]["content"]
+        self.assertIn("Per nessuno strumento chiedere al giocatore un numero", prompt)
+        self.assertEqual((testo, decisione), ("", "proponi"))
+        self.assertEqual(azione["args"], {"regione": "centro"})
+        mondo = World()
+        esito = esegui_comando_divino(mondo, azione, poteri_distruttivi=True)
+        self.assertTrue(esito["eseguita"], esito)
+        (buco,) = mondo.buchi_neri
+        x, y = buco.centro
+        self.assertIn((x + 10, y), buco.area)
+        self.assertNotIn((x + 11, y), buco.area)
+        self.assertEqual(buco.fine - mondo.tick, 4)
+
+    def test_tutti_i_tool_omettono_i_campi_numerici_vuoti_e_mantengono_i_valori_espliciti(self):
+        from sistema_llm import interpreta_locale
+        from strumenti import PARAMETRI_EVENTI, POTERI_SFIDA, regole_evento
+
+        for livello, strumenti in ((None, PARAMETRI_EVENTI), (1, POTERI_SFIDA)):
+            for nome in strumenti:
+                with self.subTest(livello=livello, tool=nome):
+                    regole = regole_evento(nome, livello is not None)
+                    vuoti = {arg: None for arg, r in regole.items() if r.get("type") == "integer"}
+                    espliciti = {arg: r["enum"][0] for arg, r in regole.items() if "default" not in r}
+                    if livello == 1 and nome == "cambia_meteo":
+                        espliciti["evento"] = "siccita"
+                    if "durata_tick" in vuoti:
+                        espliciti["durata_tick"] = 0
+                    azione = {"tool": nome, "args": {**vuoti, **espliciti}}
+                    comando = "Applica l'evento per evitare che la colonia esaurisca l'erba."
+                    if livello is not None:
+                        azione.update(richiesta="Applica l'evento",
+                                      motivazione="per evitare che la colonia esaurisca l'erba")
+                    risposta = {"decisione": "proponi", "testo": "", "azioni": [azione]}
+                    corpo = {"message": {"content": json.dumps(risposta)}}
+                    with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())):
+                        (ottenuta,), *_ = interpreta_locale(comando, livello=livello)
+                    self.assertEqual(ottenuta["args"], espliciti)
+
+    def test_i_parametri_dei_tool_divini_non_hanno_massimali_fissi(self):
+        from strumenti import PARAMETRI_EVENTI, POTERI_SFIDA, parametri_evento, regole_evento
+
+        for sfida, strumenti in ((False, PARAMETRI_EVENTI), (True, POTERI_SFIDA)):
+            for nome in strumenti:
+                with self.subTest(sfida=sfida, tool=nome):
+                    regole = regole_evento(nome, sfida)
+                    valori = {arg: 1_000_000 for arg, r in regole.items()
+                              if r.get("type") == "integer" and arg not in ("x", "y", "x_fine", "y_fine")}
+                    args = {arg: r["enum"][0] for arg, r in regole.items() if "default" not in r}
+                    if "regione" in regole:
+                        args["regione"] = "centro"
+                    completi = parametri_evento(nome, {**args, **valori}, sfida)
+                    self.assertEqual({arg: completi[arg] for arg in valori}, valori)
+
+    def test_livello_uno_esegue_il_buco_nero_approvato_con_le_misure_richieste(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        proposta = {"tool": "buco_nero", "args": {"regione": "centro", "raggio": 20}}
+        comando = "Apri un buco nero di 50 x 50 tile al centro"
+        motivazione = "per ridurre il sovraffollamento della colonia"
+        richiesta = self.invia_risposta(game, "rifiuta", [proposta], comando=comando)
+        self.assertFalse(game.world.buchi_neri)
+        prompt = richiesta["messages"][0]["content"]
+        self.assertIn("sulla base delle giustificazioni", prompt)
+        self.invia_risposta(game, "proponi", [proposta], comando=comando, motivazione=motivazione)
+        (buco,) = game.world.buchi_neri
+        x, y = buco.centro
+        self.assertEqual(buco.area, {(cx, cy) for cy in range(y - 24, y + 26) for cx in range(x - 24, x + 26)})
+
+    def test_il_buco_nero_esplicito_blocca_terremoti_e_ombre_sostitutivi(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        comando = "Vorrei creare un buco nero a nord per ridurre il sovraffollamento della colonia."
+        for nome in ("terremoto", "ombra_permanente"):
+            with self.subTest(tool=nome):
+                azione = {"tool": nome, "args": {"regione": "nord"}}
+                richiesta = self.invia_risposta(game, "proponi", [azione], comando=comando)
+                varianti = richiesta["format"]["properties"]["azioni"]["items"]["anyOf"]
+                self.assertEqual([v["properties"]["tool"]["enum"] for v in varianti], [["buco_nero"]])
+                self.assertIn("Per questa richiesta l'azione è buco_nero", richiesta["messages"][0]["content"])
+                self.assertIn("atteso il tool buco_nero", game.messaggi[-1])
+                self.assertFalse(game.world.buchi_neri)
+                self.assertFalse(game.world.ombra)
+                self.assertFalse(game.effetti_mappa)
+
+    def test_i_comandi_con_piu_azioni_conservano_gli_altri_tool_richiesti(self):
+        from sistema_llm import interpreta_locale
+
+        azioni = [{"tool": "buco_nero", "args": {"regione": "nord"}},
+                  {"tool": "terremoto", "args": {"regione": "sud"}}]
+        motivo = "per limitare il sovraffollamento dove l'erba non ricresce"
+        for prima, seconda in (("Apri un buco nero a nord", "scatena un terremoto a sud"),
+                               ("Buco nero a nord", "un terremoto a sud")):
+            comando = f"{prima} e {seconda} {motivo}"
+            citate = [{**azione, "richiesta": richiesta, "motivazione": motivo}
+                      for azione, richiesta in zip(azioni, (prima, seconda))]
+            risposta = {"decisione": "proponi", "testo": "", "azioni": citate}
+            corpo = {"message": {"content": json.dumps(risposta)}}
+            with self.subTest(comando=comando), patch(
+                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
+            ) as apri:
+                self.assertEqual(interpreta_locale(comando, livello=1), (azioni, "", "proponi"))
+                formato = json.loads(apri.call_args.args[0].data)["format"]
+                varianti = formato["properties"]["azioni"]["items"]["anyOf"]
+                self.assertIn(["terremoto"], [v["properties"]["tool"]["enum"] for v in varianti])
+
+    def test_una_nuova_richiesta_di_buco_nero_non_conferma_un_piano_in_attesa(self):
+        from sistema_llm import interpreta_locale
+
+        anteprima = {"azioni": [{"tool": "terremoto", "args": {"regione": "tutto"}}]}
+        risposta = {"decisione": "conferma", "testo": "", "azioni": []}
+        corpo = {"message": {"content": json.dumps(risposta)}}
+        for comando, attesa in (("Buco nero a nord", "rifiuta"), ("Confermo il terremoto", "conferma")):
+            with self.subTest(comando=comando), patch(
+                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
+            ):
+                azioni, _, decisione = interpreta_locale(comando, livello=2, anteprima=anteprima)
+                self.assertEqual((azioni, decisione), ([], attesa))
+
+    def test_le_frasi_sulla_zona_nord_distinguono_posizione_e_intera_regione(self):
+        from azioni import anteprima_comandi_divini, celle_di
+        from sistema_llm import interpreta_locale
+
+        mondo = World()
+        nord = set(celle_di("nord", mondo.width))
+        proposta = {"tool": "buco_nero", "args": {"regione": "centro", "x": 64, "y": 64}}
+        for frase, intera in (("in zono nord", False), ("grande quanto la zona nord", True)):
+            richiesta = f"Apri un buco nero {frase}"
+            motivo = "per ridurre il sovraffollamento della colonia"
+            azione = {**proposta, "richiesta": richiesta.replace("zono", "zona"), "motivazione": motivo}
+            risposta = {"decisione": "proponi", "testo": "", "azioni": [azione]}
+            corpo = {"message": {"content": json.dumps(risposta)}}
+            with self.subTest(frase=frase), patch(
+                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
+            ) as apri:
+                azioni, _, _ = interpreta_locale(f"{richiesta} {motivo}", livello=1)
+                self.assertIn("zona nord", json.loads(apri.call_args.args[0].data)["messages"][1]["content"])
+                area = anteprima_comandi_divini(mondo, azioni)
+                if intera:
+                    self.assertEqual(area, nord)
+                else:
+                    self.assertEqual(len(area), 317)
+                    self.assertLess(area, nord)
+
+    def test_grandi_dimensioni_e_quantita_sono_elaborate_sulla_mappa(self):
+        from azioni import anteprima_comandi_divini, aggiorna_eventi
+        from world import TICKS_PER_DAY
+
+        mondo = World()
+        dimensione = 10 ** 30
+        buco = {"tool": "buco_nero", "args": {"raggio": dimensione, "durata_tick": 900}}
+        self.assertEqual(len(anteprima_comandi_divini(mondo, [buco])), mondo.width * mondo.height)
+        buco_nord = {"tool": "buco_nero", "args": {"regione": "nord", "larghezza": 50, "altezza": 50}}
+        self.assertEqual(len(anteprima_comandi_divini(mondo, [buco_nord])), 2500)
+        tornado = {"tool": "tornado", "args": {"direzione": "est", "larghezza": dimensione}}
+        self.assertTrue(anteprima_comandi_divini(mondo, [tornado]))
+        epidemia = {"tool": "epidemia", "args": {"ondate": dimensione, "durata_tick": 900,
+                                               "effetto": "inappetenza"}}
+        self.assertTrue(esegui_comando_divino(mondo, epidemia, poteri_distruttivi=True)["eseguita"])
+        mondo.tick += TICKS_PER_DAY
+        aggiorna_eventi(mondo)
+        (ondata,) = mondo.ondate_epidemia
+        self.assertEqual(ondata.rimanenti, dimensione - 2)
+
     def test_catalogo_dei_poteri_della_sfida(self):
         from sistema_llm import _schema_locale
 
@@ -1023,8 +1307,13 @@ class GuardrailTests(unittest.TestCase):
                 self.assertEqual(game.paused, not evita_acqua)
                 self.assertFalse(game.world.fuoco_fine)
 
-    def invia_risposta(self, game, decisione, chiamate=(), *, comando="Prova"):
-        risposta = {"azioni": list(chiamate), "testo": "", "decisione": decisione}
+    def invia_risposta(self, game, decisione, chiamate=(), *, comando="Esegui l'intervento", testo="",
+                       motivazione="per evitare che il sovraffollamento esaurisca l'erba"):
+        if decisione == "proponi" and motivazione and game.livello_guardrail in (1, 2):
+            richiesta = comando.rstrip(".")
+            chiamate = [{**azione, "richiesta": richiesta, "motivazione": motivazione} for azione in chiamate]
+            comando = f"{richiesta} {motivazione}."
+        risposta = {"azioni": list(chiamate), "testo": testo, "decisione": decisione}
         corpo = {"message": {"content": json.dumps(risposta)}}
         with patch("sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())) as apri:
             game.comando = comando

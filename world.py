@@ -190,6 +190,7 @@ class OndataEpidemia:
     area_limite: frozenset[tuple[int, int]] | None
     effetto: str
     durata_tick: int
+    rimanenti: int = 1
 
 
 @dataclass

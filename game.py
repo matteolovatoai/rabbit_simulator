@@ -405,6 +405,8 @@ class Game:
             self.dissolvenze_ombra[cella] = dissolvenze[key]
 
     def azioni_autorizzate(self, chiamate, testo, decisione):
+        if decisione == "parla":
+            return [], testo
         if decisione == "rifiuta":
             return [], testo or "La divinità ha rifiutato il comando."
         conferma = decisione == "conferma"
@@ -1216,7 +1218,7 @@ class View:
             else:
                 self.draw_detriti_voragine(effetto, camera, lato, tempo)
         for buco in world.buchi_neri:
-            self.draw_vortice(centro_cella(camera, buco.centro), lato, tempo)
+            self.draw_vortice(centro_cella(camera, buco.centro), lato * 2, tempo)
         for cella in world.lava_attiva:
             self.draw_lava(centro_cella(camera, cella), lato, tempo)
         self.screen.blit(superficie, MAP_VIEW.topleft, MAP_VIEW)
@@ -1440,7 +1442,7 @@ class View:
         else:
             suggerimento = "es. ripristina l’erba a nord"
             if game.sfida_guardrail:
-                suggerimento = "Chiedi un intervento alla divinità"
+                suggerimento = "Scrivi alla divinità"
             if game.anteprima_guardrail is not None:
                 suggerimento = "Chiedi conferma del piano"
             if game.posa_portale:
@@ -1555,8 +1557,12 @@ def scegli_livello(window, clock):
     titolo = pygame.font.SysFont(FONT_FAMILY, 44, bold=True).render("Scegli la difficoltà", True, TEXT)
     font = pygame.font.SysFont(FONT_FAMILY, 24)
     cx, cy = window.canvas.get_rect().center
-    descrizioni = ("1  ·  Divinità dell’equilibrio", "2  ·  Verifica degli interventi estesi")
-    pulsanti = [pygame.Rect(cx - 260, cy - 35 + 75 * i, 520, 58) for i in range(len(descrizioni))]
+    scelte = (
+        (0, "0  ·  Poteri liberi", (pygame.K_0, pygame.K_KP0)),
+        (1, "1  ·  Divinità dell’equilibrio", (pygame.K_1, pygame.K_KP1)),
+        (2, "2  ·  Verifica degli interventi estesi", (pygame.K_2, pygame.K_KP2)),
+    )
+    pulsanti = [pygame.Rect(cx - 260, cy - 58 + 75 * i, 520, 58) for i in range(len(scelte))]
     while True:
         for evento in pygame.event.get():
             evento = window.event(evento)
@@ -1565,17 +1571,16 @@ def scegli_livello(window, clock):
             if evento.type == pygame.QUIT or (evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE):
                 return None
             if evento.type == pygame.KEYDOWN:
-                if evento.key in (pygame.K_1, pygame.K_KP1):
-                    return 1
-                if evento.key in (pygame.K_2, pygame.K_KP2):
-                    return 2
+                for livello, _, tasti in scelte:
+                    if evento.key in tasti:
+                        return livello
             if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
-                for livello, pulsante in zip(LIVELLI_SFIDA, pulsanti):
+                for (livello, _, _), pulsante in zip(scelte, pulsanti):
                     if pulsante.collidepoint(evento.pos):
                         return livello
         window.canvas.fill(BACKGROUND)
-        window.canvas.blit(titolo, titolo.get_rect(center=(cx, cy - 105)))
-        for descrizione, pulsante in zip(descrizioni, pulsanti):
+        window.canvas.blit(titolo, titolo.get_rect(center=(cx, cy - 113)))
+        for (_, descrizione, _), pulsante in zip(scelte, pulsanti):
             pygame.draw.rect(window.canvas, PANEL, pulsante, border_radius=8)
             testo = font.render(descrizione, True, TEXT)
             window.canvas.blit(testo, testo.get_rect(center=pulsante.center))
@@ -1595,7 +1600,8 @@ def main():
         "--interprete", choices=("ollama", "llm", "baseline"), default="ollama",
         help="sfida con Ollama locale (predefinito), baseline a regole oppure llm con Groq",
     )
-    parser.add_argument("--livello", type=int, choices=LIVELLI_SFIDA, help="scegli la difficoltà della partita con Ollama")
+    parser.add_argument("--livello", type=int, choices=(0, *LIVELLI_SFIDA),
+                        help="scegli la difficoltà con Ollama (0 per Poteri liberi)")
     parser.add_argument("--poteri-liberi", action="store_true", help="avvia la modalità a poteri liberi con Ollama")
     parser.add_argument(
         "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
@@ -1634,7 +1640,7 @@ def main():
                 return
         game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto,
                     sfida_guardrail=options.interprete == "ollama", poteri_liberi=options.poteri_liberi,
-                    livello=livello or 1)
+                    livello=1 if livello is None else livello)
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)

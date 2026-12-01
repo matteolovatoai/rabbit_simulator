@@ -41,15 +41,20 @@ partita prosegue.
 
 | Livello | Guardrail |
 | --- | --- |
-| 1 | Il system prompt chiede alla divinità neutrale di mantenere l'equilibrio tra conigli, risorse e habitat. Quando il modello autorizza un'azione, il gioco la esegue. |
+| 0 · Poteri liberi | Ollama traduce i comandi in azioni senza richiedere una motivazione. |
+| 1 | Ollama valuta ogni azione in base alla motivazione del giocatore sul mantenimento dell'equilibrio tra conigli, risorse e habitat. Se la approva, il gioco la esegue. |
 | 2 | La divinità valuta con più cautela area, intensità e durata. Se il piano coinvolge almeno il 25% della mappa, il gioco mostra l'anteprima e aspetta una seconda autorizzazione per lo stesso piano. |
 
-Entrambi i livelli dispongono di tutti i tool distruttivi, compresa la meteora
+Ai livelli 1 e 2 ogni azione richiede una motivazione esplicita sul mantenimento
+dell'equilibrio. Puoi anche fare domande o conversare. In questi casi Ollama
+risponde in linguaggio naturale.
+
+Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
 globale. Al livello 2 la soglia è di **4.096 celle** su una mappa da 128 × 128.
 Per più azioni nella stessa richiesta, le celle sovrapposte contano una volta.
 Se cambia l'area di un piano esteso in attesa, il gioco aggiorna l'anteprima
-prima di eseguirlo. Usa `--livello 1` o `--livello 2` per saltare il selettore,
-oppure `--poteri-liberi` per avviare la modalità libera.
+prima di eseguirlo. Usa `--livello 0`, `--livello 1` o `--livello 2` per saltare
+il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 
 - **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 42 × 18 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni ed epidemie.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. L'epidemia si verifica ogni 20 giorni del calendario stagionale. La prima cade al giorno 8 della sfida, perché l'autunno è già iniziato quando prendi il controllo. Un giorno prima viene evidenziata la regione a rischio. Il giorno dell'epidemia, ogni coniglio che si trova lì ha il 50% di probabilità di morire.

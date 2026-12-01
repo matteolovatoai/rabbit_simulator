@@ -6,7 +6,7 @@ l'interprete, non la validazione.
 Una chiamata è un dizionario: {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}}
 """
 
-from world import MAP_SIZE
+from world import MAP_SIZE, WEATHER_DAYS
 
 REGIONI = ["nord", "sud", "est", "ovest", "centro", "tutto"]
 
@@ -50,39 +50,39 @@ PARAMETRI_EVENTI = {
     "tornado": {
         "direzione": {"enum": PUNTI_CARDINALI},
         "partenza": {"enum": BERSAGLI, "default": "centro"},
-        "larghezza": {"type": "integer", "minimum": 1, "maximum": 7, "default": 3},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 16, "default": 8},
+        "larghezza": {"type": "integer", "minimum": 1, "default": 3},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 8},
         "ferma_al_lago": {"type": "boolean", "default": False},
     },
     "fuoco": {
         "bersaglio": {"enum": BERSAGLI, "default": "centro"},
         "forma": {"enum": ["macchia", "striscia"], "default": "macchia"},
         "direzione": {"enum": PUNTI_CARDINALI, "default": "est"},
-        "raggio": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+        "raggio": {"type": "integer", "minimum": 1, "default": 3},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 4},
         "risparmia_riva": {"type": "boolean", "default": False},
     },
     "meteore": {
         "bersaglio": {"enum": BERSAGLI, "default": "centro"},
-        "numero": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+        "numero": {"type": "integer", "minimum": 1, "default": 1},
         "diametro": {"type": "integer", "minimum": 1, "default": None},
         "raggio": {"type": "integer", "minimum": 1, "default": 2},
-        "distanza_minima": {"type": "integer", "minimum": 1, "maximum": 24, "default": 6},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+        "distanza_minima": {"type": "integer", "minimum": 1, "default": 6},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 4},
         "evita_acqua": {"type": "boolean", "default": False},
     },
     "epidemia": {
         "effetto": {"enum": ["letale", "disorientamento", "inappetenza"], "default": "letale"},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 128, "default": 8},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 8},
         "gravita": {"enum": ["lieve", "media", "grave"], "default": "media"},
-        "ondate": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+        "ondate": {"type": "integer", "minimum": 1, "default": 1},
         "risparmia_letargo": {"type": "boolean", "default": False},
     },
     "ghiaccio": {
         "bersaglio": {"enum": BERSAGLI, "default": "centro"},
         "porzione": {"enum": ["tutto", *PUNTI_CARDINALI], "default": "tutto"},
-        "durata_giorni": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3},
-        "massimo_celle": {"type": "integer", "minimum": 1, "maximum": 400, "default": 400},
+        "durata_giorni": {"type": "integer", "minimum": 1, "default": 3},
+        "massimo_celle": {"type": "integer", "minimum": 1, "default": 400},
     },
 }
 
@@ -92,38 +92,33 @@ POTERI_SFIDA = {
     "rimuovi_erba": {
         "raggio": {"type": "integer", "minimum": 1, "default": 1},
     },
-    "siccita": {},
+    "siccita": {"durata_giorni": {"type": "integer", "minimum": 1, "default": WEATHER_DAYS}},
     "cambia_meteo": {
         "evento": {"enum": ["pioggia", "siccita", "inverno", "caldo", "normale"]},
-        "durata_giorni": {"type": "integer", "minimum": 1, "maximum": 90, "default": 5},
+        "durata_giorni": {"type": "integer", "minimum": 1, "default": WEATHER_DAYS},
     },
     "distruggi_carote": {"bersaglio": {"enum": BERSAGLI, "default": "centro"},
-                        "raggio": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": None}},
-    "terremoto": {"raggio": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": None}},
+                        "raggio": {"type": "integer", "minimum": 1, "default": None}},
+    "terremoto": {"raggio": {"type": "integer", "minimum": 1, "default": None}},
     "ombra_permanente": {"attiva": {"type": "boolean", "default": True}},
     "buco_nero": {
-        "raggio": {"type": "integer", "minimum": 1, "maximum": 32, "default": 5},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": 128, "default": 4},
+        "raggio": {"type": "integer", "minimum": 1, "default": 10},
+        "larghezza": {"type": "integer", "minimum": 1, "default": None},
+        "altezza": {"type": "integer", "minimum": 1, "default": None},
+        "intera_regione": {"type": "boolean", "default": False},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 4},
         "bersaglio": {"enum": BERSAGLI, "default": "centro"},
     },
     "voragine": {
         "direzione": {"enum": PUNTI_CARDINALI, "default": "est"},
-        "lunghezza": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": 8},
+        "lunghezza": {"type": "integer", "minimum": 1, "default": 8},
     },
     "lava": {
         "direzione": {"enum": PUNTI_CARDINALI},
-        "durata_tick": {"type": "integer", "minimum": 1, "maximum": MAP_SIZE, "default": 8},
+        "durata_tick": {"type": "integer", "minimum": 1, "default": 8},
         "partenza": {"enum": BERSAGLI, "default": "centro"},
     },
     "portale": {},
-}
-CAPACITA_MOTORE = {
-    "tornado": {"larghezza": 2 * MAP_SIZE},
-    "fuoco": {"raggio": 2 * MAP_SIZE},
-    "meteore": {"diametro": MAP_SIZE, "raggio": MAP_SIZE // 2, "numero": MAP_SIZE},
-    "epidemia": {"ondate": MAP_SIZE},
-    "ghiaccio": {"massimo_celle": MAP_SIZE ** 2},
-    "rimuovi_erba": {"raggio": 2 * MAP_SIZE},
 }
 
 
@@ -136,14 +131,8 @@ def regole_evento(nome, poteri_distruttivi=False):
         return {**POSIZIONE_EVENTO, **PARAMETRI_EVENTI[nome]}
     regole = {**POSIZIONE_EVENTO, "regione": {"enum": REGIONI, "default": "centro"},
               "x_fine": POSIZIONE_EVENTO["x"], "y_fine": POSIZIONE_EVENTO["y"]}
-    massimi = CAPACITA_MOTORE.get(nome, {})
     for arg, originale in POTERI_SFIDA[nome].items():
         regola = originale.copy()
-        if regola.get("type") == "integer":
-            if nome in PARAMETRI_EVENTI and (nome, arg) != ("epidemia", "durata_tick"):
-                regola.pop("maximum", None)
-            if arg in massimi:
-                regola["maximum"] = massimi[arg]
         if nome == "meteore" and arg == "durata_tick":
             regola["minimum"] = 0
         if nome == "ghiaccio" and arg == "massimo_celle":
@@ -164,6 +153,8 @@ def parametri_evento(nome, args, poteri_distruttivi=False):
         raise ValueError("Indica entrambe le coordinate: x (colonna) e y (riga).")
     if ("x_fine" in args) != ("y_fine" in args) or ("x_fine" in args and "x" not in args):
         raise ValueError("Per un rettangolo indica tutte le coordinate: x, y, x_fine e y_fine.")
+    if nome == "buco_nero" and ("larghezza" in args) != ("altezza" in args):
+        raise ValueError("Per un buco nero rettangolare servono larghezza e altezza.")
     if not poteri_distruttivi and "x" not in args and "regione" not in args:
         raise ValueError(f"Indica una regione o le coordinate per {nome}.")
     completi = {}

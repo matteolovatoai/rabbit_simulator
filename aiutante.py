@@ -37,7 +37,7 @@ from random import Random
 from azioni import PROBABILITA_RIVA, RAGGIO_RIVA, celle_di, regione_di
 from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
 from world import (
-    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_DAY, MAP_SIZE, TICKS_PER_DAY, WEATHER_DAYS,
+    FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_DAY, MAP_SIZE, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_DAY, Terrain, in_scala_area,
 )
 
@@ -87,12 +87,6 @@ def stato_in_testo(world):
     if getattr(world, "survival", False):
         righe.append(f"Stagione su tutta la mappa: {world.season}. "
                      f"Tra {world.days_until_season} giorni arriva la prossima stagione ({world.next_season}).")
-        if world.epidemic_region:
-            righe.append(f"Attenzione: domani epidemia a {world.epidemic_region} "
-                         "(ogni coniglio lì muore con probabilità 50%).")
-        else:
-            giorni = EPIDEMIC_INTERVAL - world.epidemic_day
-            righe.append(f"Prossima epidemia fra {giorni} giorni, nella regione che avrà più conigli.")
     coppie = sorted({tuple(sorted((regione_di(*p, world.width), regione_di(*q, world.width))))
                      for p, q in world.portali.items()})
     if coppie:
@@ -322,9 +316,8 @@ regione con meno conigli per circa 30 celle; se il cibo scende troppo torna a ce
 fame cerca l'erba alta più vicina. Dove ci sono troppi conigli vicini se ne vanno.
 - Le carote nascono di rado; un coniglio che ne vede una vicina ci corre e quel giorno \
 non consuma cibo.
-- Ogni 20 giorni un'epidemia colpisce la regione con più conigli e ne uccide la metà: \
-una colonia divisa fra più regioni perde meno. Preparare acqua o concime nelle regioni \
-vicine a quella della colonia aiuta i giovani a fermarsi lì.
+- Una colonia divisa fra più regioni perde meno a ogni attacco. Preparare acqua o concime \
+nelle regioni vicine a quella della colonia aiuta i giovani a fermarsi lì.
 - Un meteo diverso da normale dura 5 giorni, poi torna normale da solo.
 - Il portale (da, a) collega il punto più affollato della regione da con il punto più \
 erboso della regione a: i conigli che ci passano sopra cambiano regione. Serve a non \

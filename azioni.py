@@ -29,7 +29,7 @@ from functools import lru_cache
 
 from strumenti import POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
 from world import (
-    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, MAP_SIZE, in_scala, in_scala_area, HUNGER_PER_DAY, TICKS_PER_DAY, WEATHER_DAYS,
+    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, in_scala, in_scala_area, HUNGER_PER_DAY, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_DAY, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
     Terrain, Tornado, TrattoTornado, World,
 )
@@ -1295,10 +1295,7 @@ def ricrescita_del_giorno(world):
 
 
 RAGGIO_RIVA = in_scala(3)        # celle di distanza dall'acqua (anche in diagonale)
-# Sulla mappa da 64 la colonia è un quarto e moriva di fame dopo il primo picco:
-# riva e cerchi d'erba triplicati (registro, g13). Sulla mappa da 128 restano come prima.
-RINFORZO_ERBA = 3 if MAP_SIZE < 128 else 1
-PROBABILITA_RIVA = 0.25 * RINFORZO_ERBA  # ricrescita all'alba con meteo normale e fattore di stagione 1
+PROBABILITA_RIVA = 0.25  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
 
 
 def celle_di_riva(world):
@@ -1336,7 +1333,7 @@ def _celle_cerchio(r):
 
 # cerchi d'erba al giorno su tutta la mappa, nella sfida: 5 sulla mappa da 128;
 # su un'altra mappa tanti quanti danno la stessa quota di celle d'erba
-CERCHI_ERBA = in_scala_area(5) * _celle_cerchio(3) / _celle_cerchio(RAGGIO_CERCHIO_ERBA) * RINFORZO_ERBA
+CERCHI_ERBA = in_scala_area(5) * _celle_cerchio(3) / _celle_cerchio(RAGGIO_CERCHIO_ERBA)
 
 
 def ricrescita_sparsa(world):

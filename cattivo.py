@@ -35,7 +35,6 @@ def prepara_turno(world, ultima_mossa):
         "giorno": world.day + 1,
         "stagione": world.season,
         "conigli_totali": len(world.rabbits),
-        "epidemia_annunciata": world.epidemic_region,
         "ultima_mossa": ultima_mossa,
         "regioni": regioni,
         "mosse_disponibili": list(mosse),

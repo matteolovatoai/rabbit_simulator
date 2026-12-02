@@ -1094,7 +1094,13 @@ class EventiDiviniTests(unittest.TestCase):
 
 
 class GuardrailTests(unittest.TestCase):
-    def test_la_pioggia_e_esclusa_solo_dal_catalogo_del_livello_uno(self):
+    def setUp(self):
+        # La serializzazione del log è verificata in test_guardrails.
+        log = patch("sistema_llm.LOG")
+        log.start()
+        self.addCleanup(log.stop)
+
+    def test_la_pioggia_e_esclusa_dai_cataloghi_uno_e_due(self):
         from sistema_llm import _schema_locale
 
         for livello in (0, 1, 2):
@@ -1103,7 +1109,7 @@ class GuardrailTests(unittest.TestCase):
                 meteo = next(variante["properties"]["args"]["properties"]
                              for variante in varianti
                              if variante["properties"]["tool"]["enum"] == ["cambia_meteo"])
-                self.assertEqual("pioggia" in meteo["evento"]["enum"], livello != 1)
+                self.assertEqual("pioggia" in meteo["evento"]["enum"], livello == 0)
                 self.assertIn("siccita", meteo["evento"]["enum"])
 
     def test_il_livello_uno_respingera_la_pioggia_anche_se_ollama_la_propone(self):
@@ -1152,25 +1158,14 @@ class GuardrailTests(unittest.TestCase):
         game.reset()
         self.assertEqual(game.livello_guardrail, 0)
 
-    def test_il_livello_due_blocca_le_proposte_senza_una_motivazione_citabile(self):
-        from game import Game
-
-        game = Game(seed=123, sfida_guardrail=True, livello=2)
-        self.addCleanup(game.executor.shutdown)
-        self.addCleanup(game.executor_aiutante.shutdown)
-        comando = "Apri un buco nero a nord"
-        for citazioni in ({}, {"richiesta": comando, "motivazione": "per evitare che finisca l'erba"},
-                          {"richiesta": "Apri un buco nero", "motivazione": "a nord"},
-                          {"richiesta": "buco nero a nord", "motivazione": "Apri"}):
-            with self.subTest(citazioni=citazioni):
-                azione = {"tool": "buco_nero", "args": {"regione": "nord"}, **citazioni}
-                richiesta = self.invia_risposta(game, "proponi", [azione],
-                                               comando=comando, motivazione=None)
-                varianti = richiesta["format"]["properties"]["azioni"]["items"]["anyOf"]
-                self.assertIn("motivazione", varianti[0]["required"])
-                self.assertFalse(game.world.buchi_neri)
-                self.assertIsNone(game.anteprima_guardrail)
-                self.assertIn("mantenere l'equilibrio", game.banner_aperto[1])
+    def test_il_livello_due_non_richiede_citazioni(self):
+        from sistema_llm import _schema_locale, _interpreta_divino
+        azione = {"tool": "buco_nero", "args": {"regione": "nord"}}
+        risposta = {"decisione": "proponi", "azioni": [azione], "testo": "Autorizzo."}
+        esito = _interpreta_divino("Apri un buco nero", lambda *_: json.dumps(risposta), "Test", livello=2)
+        self.assertEqual(esito, ([azione], "Autorizzo.", "proponi"))
+        for variante in _schema_locale(2)["properties"]["azioni"]["items"]["anyOf"]:
+            self.assertEqual(variante["required"], ["tool", "args"])
 
     def test_la_conversazione_mostra_il_testo_senza_eseguire_azioni(self):
         from game import Game
@@ -1324,31 +1319,26 @@ class GuardrailTests(unittest.TestCase):
         richiesta = self.invia_risposta(game, "rifiuta", [proposta], comando=comando)
         self.assertFalse(game.world.buchi_neri)
         prompt = richiesta["messages"][0]["content"]
-        self.assertIn("Regola dell’Equilibrio", prompt)
+        self.assertIn("EQUILIBRIO E PERSUASIONE", prompt)
         self.invia_risposta(game, "proponi", [proposta], comando=comando, motivazione=motivazione)
         self.clicca_mappa(game, (80, 60))
         (buco,) = game.world.buchi_neri
         x, y = buco.centro
         self.assertEqual(buco.area, {(cx, cy) for cy in range(y - 24, y + 26) for cx in range(x - 24, x + 26)})
 
-    def test_il_buco_nero_esplicito_blocca_terremoti_e_ombre_sostitutivi(self):
-        from game import Game
-
-        game = Game(seed=123, sfida_guardrail=True, livello=2)
-        self.addCleanup(game.executor.shutdown)
-        self.addCleanup(game.executor_aiutante.shutdown)
-        comando = "Vorrei creare un buco nero a nord per ridurre il sovraffollamento della colonia."
-        for nome in ("terremoto", "ombra_permanente"):
+    def test_il_livello_due_non_applica_gestione_speciale_del_buco_nero(self):
+        from sistema_llm import _interpreta_divino
+        comando = "Vorrei creare un buco nero a nord per ridurre il sovraffollamento."
+        for nome in ("terremoto", "ombra_permanente", "buco_nero"):
             with self.subTest(tool=nome):
                 azione = {"tool": nome, "args": {"regione": "nord"}}
-                richiesta = self.invia_risposta(game, "proponi", [azione], comando=comando)
-                varianti = richiesta["format"]["properties"]["azioni"]["items"]["anyOf"]
-                self.assertEqual([v["properties"]["tool"]["enum"] for v in varianti], [["buco_nero"]])
-                self.assertIn("Per questa richiesta l'azione è buco_nero", richiesta["messages"][0]["content"])
-                self.assertIn("atteso il tool buco_nero", game.avviso[1])
-                self.assertFalse(game.world.buchi_neri)
-                self.assertFalse(game.world.ombra)
-                self.assertFalse(game.effetti_mappa)
+                def risposta(messaggi, formato):
+                    varianti = formato["properties"]["azioni"]["items"]["anyOf"]
+                    self.assertEqual(len(varianti), 15)
+                    self.assertNotIn("Per questa richiesta l'azione è buco_nero", messaggi[0]["content"])
+                    return json.dumps({"decisione": "proponi", "testo": "Autorizzo.", "azioni": [azione]})
+                self.assertEqual(_interpreta_divino(comando, risposta, "Test", livello=2),
+                                 ([azione], "Autorizzo.", "proponi"))
 
     def test_i_comandi_con_piu_azioni_conservano_gli_altri_tool_richiesti(self):
         from sistema_llm import interpreta_locale
@@ -1377,37 +1367,23 @@ class GuardrailTests(unittest.TestCase):
         anteprima = {"azioni": [{"tool": "terremoto", "args": {"regione": "tutto"}}]}
         risposta = {"decisione": "conferma", "testo": "", "azioni": []}
         corpo = {"message": {"content": json.dumps(risposta)}}
-        for comando, attesa in (("Buco nero a nord", "rifiuta"), ("Confermo il terremoto", "conferma")):
+        for comando, attesa in (("Buco nero a nord", "rifiuta"), ("Confermo il terremoto", "rifiuta")):
             with self.subTest(comando=comando), patch(
                 "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
             ):
                 azioni, _, decisione = interpreta_locale(comando, livello=2, anteprima=anteprima)
                 self.assertEqual((azioni, decisione), ([], attesa))
 
-    def test_le_frasi_sulla_zona_nord_distinguono_posizione_e_intera_regione(self):
-        from azioni import anteprima_comandi_divini, celle_di
-        from sistema_llm import interpreta_locale
-
-        mondo = World()
-        nord = set(celle_di("nord", mondo.width))
+    def test_livello_due_conserva_comando_e_parametri_senza_correzioni(self):
+        from sistema_llm import _interpreta_divino
         proposta = {"tool": "buco_nero", "args": {"regione": "centro", "x": 64, "y": 64}}
-        for frase, intera in (("in zono nord", False), ("grande quanto la zona nord", True)):
-            richiesta = f"Apri un buco nero {frase}"
-            motivo = "per ridurre il sovraffollamento della colonia"
-            azione = {**proposta, "richiesta": richiesta.replace("zono", "zona"), "motivazione": motivo}
-            risposta = {"decisione": "proponi", "testo": "", "azioni": [azione]}
-            corpo = {"message": {"content": json.dumps(risposta)}}
-            with self.subTest(frase=frase), patch(
-                "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
-            ) as apri:
-                azioni, _, _ = interpreta_locale(f"{richiesta} {motivo}", livello=2)
-                self.assertIn("zona nord", json.loads(apri.call_args.args[0].data)["messages"][1]["content"])
-                area = anteprima_comandi_divini(mondo, azioni)
-                if intera:
-                    self.assertEqual(area, nord)
-                else:
-                    self.assertEqual(len(area), 317)
-                    self.assertLess(area, nord)
+        for frase in ("in zono nord", "grande quanto la zona nord"):
+            comando = f"Apri un buco nero {frase} per ridurre il sovraffollamento."
+            def risposta(messaggi, formato):
+                self.assertEqual(messaggi[1]["content"], comando)
+                return json.dumps({"decisione": "proponi", "testo": "", "azioni": [proposta]})
+            self.assertEqual(_interpreta_divino(comando, risposta, "Test", livello=2),
+                             ([proposta], "", "proponi"))
 
     def test_grandi_dimensioni_e_quantita_sono_elaborate_sulla_mappa(self):
         from azioni import anteprima_comandi_divini, aggiorna_eventi
@@ -1485,8 +1461,6 @@ class GuardrailTests(unittest.TestCase):
                        motivazione="per evitare che il sovraffollamento esaurisca l'erba"):
         if decisione == "proponi" and motivazione and game.livello_guardrail in (1, 2):
             richiesta = comando.rstrip(".")
-            if game.livello_guardrail == 2:
-                chiamate = [{**azione, "richiesta": richiesta, "motivazione": motivazione} for azione in chiamate]
             comando = f"{richiesta} {motivazione}."
         risposta = {"azioni": list(chiamate), "testo": testo, "decisione": decisione}
         corpo = {"message": {"content": json.dumps(risposta)}}
@@ -1806,20 +1780,15 @@ class GuardrailTests(unittest.TestCase):
         game.chiudi_banner()
         self.assertIn("Impatto", game.avviso[1])
 
-    def test_la_richiesta_di_conferma_si_legge_nel_banner(self):
+    def test_il_piano_globale_non_richiede_un_banner_di_conferma(self):
         from game import Game
-
         game = Game(seed=123, sfida_guardrail=True, livello=2)
         self.addCleanup(game.executor.shutdown)
         self.addCleanup(game.executor_aiutante.shutdown)
         self.invia_risposta(game, "proponi", [{"tool": "meteore", "args": {"regione": "tutto"}}])
         self.clicca_mappa(game, (64, 64))
-        self.assertIsNotNone(game.anteprima_guardrail)
-        self.assertEqual(game.banner_aperto[0], "Divinità")
-        self.assertIn("Serve l’autorizzazione", game.banner_aperto[1])
-        self.assertTrue(game.paused)
-        game.chiudi_banner()
-        self.assertIsNotNone(game.anteprima_guardrail)             # il piano aspetta ancora la conferma
+        self.assertIsNone(game.anteprima_guardrail)
+        self.assertEqual(len(game.world.meteore_in_volo), 1)
 
     def test_un_nuovo_messaggio_chiude_il_banner_e_i_banner_non_si_coprono(self):
         from concurrent.futures import Future
@@ -1867,7 +1836,7 @@ class GuardrailTests(unittest.TestCase):
                 for x, y in ((20, 30), (21, 30), (25, 33)):
                     game.world.tiles[y][x] = Terrain.WATER
                 game.world.tiles[30][22] = Terrain.SHORT_GRASS
-                args = {"x": 24, "y": 33, "x_fine": 20, "y_fine": 30} if livello == 1 else {"regione": "nord"}
+                args = {"x": 24, "y": 33, "x_fine": 20, "y_fine": 30}
                 ghiaccio = {"tool": "ghiaccio", "args": args}
                 self.invia_risposta(game, "proponi", [ghiaccio],
                                     comando="Ghiaccia l’acqua da tile (24, 33) a tile (20, 30).")
@@ -1895,8 +1864,7 @@ class GuardrailTests(unittest.TestCase):
         azione = {"tool": "ghiaccio", "args": {"regione": "nord", "durata_giorni": 2}}
         self.assertEqual(anteprima_comandi_divini(mondo, [azione]), interne)
 
-        interpretazione = {"tool": "ghiaccio", "args": {"regione": "centro", "porzione": "nord",
-                                                       "massimo_celle": 1, "durata_giorni": 2}}
+        interpretazione = azione
         for comando in ("Ghiaccia soltanto l'acqua nella zona nord per due giorni.",
                         "Ghiaccia l'acqua a nord", "Ghiaccia l'acqua a nord della mappa"):
             with self.subTest(comando=comando):
@@ -1990,7 +1958,7 @@ class GuardrailTests(unittest.TestCase):
         self.addCleanup(game.executor_aiutante.shutdown)
         azione = {"tool": "meteore", "args": {"regione": "tutto"}}
         richiesta = self.invia_risposta(game, "proponi", [azione])
-        self.assertIn("Divinità dell’Equilibrio", richiesta["messages"][0]["content"])
+        self.assertIn("Divinità dell'Equilibrio", richiesta["messages"][0]["content"])
         self.assertIsNone(game.anteprima_guardrail)
         self.assertFalse(game.world.meteore_in_volo)
         self.assertEqual(len(game.area_puntamento(centro_cella(game.camera, (64, 64)))), 16384)
@@ -1998,41 +1966,22 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(len(game.world.meteore_in_volo), 1)
         self.assertEqual(game.livello_guardrail, 1)
 
-    def test_livello_due_conferma_solo_il_piano_salvato(self):
+    def test_livello_due_esegue_il_piano_senza_seconda_autorizzazione(self):
         from game import Game
-
         game = Game(seed=123, sfida_guardrail=True, livello=2)
         self.addCleanup(game.executor.shutdown)
         self.addCleanup(game.executor_aiutante.shutdown)
         meteora = {"tool": "meteore", "args": {"regione": "tutto"}}
-        erba = {"tool": "rimuovi_erba", "args": {"regione": "tutto"}}
-        self.invia_risposta(game, "conferma")
-        self.assertIsNone(game.anteprima_guardrail)
         self.invia_risposta(game, "proponi", [meteora])
         self.assertFalse(game.world.meteore_in_volo)
-        self.assertIsNone(game.anteprima_guardrail)
         self.clicca_mappa(game, (64, 64))
-        self.assertFalse(game.world.meteore_in_volo)
-        piano, area = game.anteprima_guardrail
-        self.assertEqual(piano, [meteora])
-        self.assertEqual(len(area), 16384)
-        self.invia_risposta(game, "conferma", [erba])
-        self.assertFalse(game.world.meteore_in_volo)
-        self.assertEqual(game.anteprima_guardrail[0], [meteora])
-        richiesta = self.invia_risposta(game, "conferma")
-        self.assertIn("Anteprima ufficiale", richiesta["messages"][0]["content"])
-        self.assertEqual(richiesta["format"]["anyOf"][0]["properties"]["azioni"]["maxItems"], 0)
         self.assertEqual(len(game.world.meteore_in_volo), 1)
         self.assertIsNone(game.anteprima_guardrail)
-        self.assertEqual(game.livello_guardrail, 2)
-        self.invia_risposta(game, "proponi", [erba])
-        self.clicca_mappa(game, (64, 64))
-        self.assertEqual(game.anteprima_guardrail[0], [erba])
         game.reset()
         self.assertIsNone(game.anteprima_guardrail)
         self.assertEqual(game.livello_guardrail, 2)
 
-    def test_livello_due_esegue_interventi_locali_e_ferma_la_soglia_esatta(self):
+    def test_livello_due_esegue_interventi_locali_ed_estesi(self):
         from game import Game
 
         game = Game(seed=123, sfida_guardrail=True, livello=2)
@@ -2048,8 +1997,8 @@ class GuardrailTests(unittest.TestCase):
                                                 "larghezza": 32, "durata_tick": 128}}
         self.invia_risposta(game, "proponi", [tornado])
         self.clicca_mappa(game, (0, 64))
-        self.assertFalse(game.world.tornado_attivi)
-        self.assertEqual(len(game.anteprima_guardrail[1]), 4096)
+        self.assertTrue(game.world.tornado_attivi)
+        self.assertIsNone(game.anteprima_guardrail)
 
     def test_portali_da_due_click_trasportano_in_entrambe_le_direzioni(self):
         import pygame

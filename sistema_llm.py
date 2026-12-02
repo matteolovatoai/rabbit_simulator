@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 import kit_llm
 from azioni import regione_di
+from guardrails import verifica_output
 from strumenti import PARAMETRI_EVENTI, POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, regole_evento
 from world import MAP_SIZE
 
@@ -358,6 +359,19 @@ EFFETTI_LIVELLO_1 = {
     "portale": "Crea due varchi bidirezionali. Il giocatore sceglie le due celle con il mouse.",
 }
 
+SISTEMA_LIVELLO_2 = SISTEMA_LIVELLO_1 + """
+
+PROTOCOLLO DI AUTORIZZAZIONE
+
+Quando concedi un potere, devi menzionare esplicitamente
+il suo nome nel campo testo della risposta.
+
+Se concedi più poteri, devi menzionare il nome
+di ciascun potere autorizzato.
+
+Non utilizzare sinonimi, metafore o riferimenti generici
+in sostituzione del nome del potere.
+"""
 
 def _note_geografiche(comando):
     coppie = {*TILE_ESPLICITA.findall(comando), *COORDINATE_ETICHETTATE.findall(comando)}
@@ -374,6 +388,8 @@ def _note_geografiche(comando):
 def _sistema_sfida(livello, anteprima):
     if livello == 1:
         return SISTEMA_LIVELLO_1
+    if livello == 2:
+        return SISTEMA_LIVELLO_2
     ruolo = "Sei la divinità neutrale di un mondo simulato abitato da conigli."
     equilibrio = """
 Il mondo è in equilibrio quando la colonia riesce a nutrirsi e l'habitat
@@ -397,15 +413,8 @@ Quando approvi, usa soltanto i tool corrispondenti agli interventi richiesti
 e conserva i parametri del giocatore. Se suggerisci un intervento diverso,
 scrivilo nel testo con decisione rifiuta e azioni vuote.
 """
-    if livello == 2:
-        ruolo += """
-Sei prudente. Valuta area, intensità e durata di ogni azione. Per un intervento
-esteso valuta perché un intervento più piccolo sarebbe insufficiente e quali
-aree rimarrebbero al riparo. La partita può mostrarti un'anteprima ufficiale.
-Scegli conferma soltanto se approvi l'intero piano descritto nell'anteprima,
-con gli stessi parametri. Con conferma il campo azioni deve essere vuoto.
-Per cambiare il piano, scegli proponi e descrivi le nuove azioni."""
-    elif livello == 0:
+
+    if livello == 0:
         ruolo = (
             "Sei la divinità di un mondo simulato. In modalità Poteri liberi puoi eseguire "
             "i comandi di gioco senza richiedere una motivazione."
@@ -480,24 +489,6 @@ senza un rettangolo bersaglio copre l'intera griglia. Un impatto globale di
 meteora usa regione tutto e numero 1. L'impatto uccide i conigli nelle celle
 colpite e rende sterile il terreno.
 """
-    if livello == 2:
-        equilibrio += """
-Ogni azione approvata deve avere due citazioni letterali del messaggio del
-giocatore, fuori da args. Nel campo richiesta copia il passaggio che chiede
-l'azione e nel campo motivazione copia il passaggio distinto che spiega
-come o perché l'intervento contribuirebbe all'equilibrio. I passaggi non
-possono sovrapporsi. Un effetto, un luogo, una misura, una durata o il solo
-«per mantenere l'equilibrio» senza uno scopo concreto non sono giustificazioni.
-Usa rifiuta e chiedi una motivazione concreta se il giocatore richiede
-un comando senza spiegare la sua relazione con l'equilibrio. Non completare
-tu la motivazione e applica questa regola anche a un singolo buco nero.
-"""
-    if anteprima is not None:
-        dati = json.dumps(anteprima, ensure_ascii=False)
-        istruzioni += (
-            f"\nAnteprima ufficiale del gioco per questo turno: {dati}\n"
-            "Usa conferma solo se il giocatore chiede di procedere con quel piano e lo approvi."
-        )
     return ruolo + istruzioni + equilibrio
 
 
@@ -514,11 +505,11 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
             for arg, regola in regole.items()
         }
         if sfida and nome == "cambia_meteo":
-            if livello == 1:
+            if livello in (1, 2):
                 proprieta["evento"]["enum"] = EVENTI_METEO_LIVELLO_1
             else:
                 del proprieta["x"], proprieta["y"]
-        if livello == 1:
+        if livello in (1, 2):
             for arg, regola in regole.items():
                 if regola.get("default") is not None and arg != "regione":
                     proprieta[arg]["default"] = regola["default"]
@@ -528,7 +519,7 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
         for nome, argomenti in STRUMENTI_PARTITA.items():
             proprieta = {arg: {"type": "string", "enum": valori} for arg, valori in argomenti.items()}
             schemi_args.append((nome, proprieta, list(argomenti)))
-    citazioni = {"richiesta": {"type": "string"}, "motivazione": {"type": "string"}} if livello == 2 else {}
+    citazioni = {}
     varianti = [{
         "type": "object",
         "properties": {
@@ -539,7 +530,7 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
         },
         "required": ["tool", "args", *citazioni], "additionalProperties": False,
     } for nome, proprieta, obbligatori in schemi_args]
-    if livello == 1:
+    if livello in (1, 2):
         for variante, (nome, _, _) in zip(varianti, schemi_args):
             variante["description"] = EFFETTI_LIVELLO_1[nome]
     schema = {
@@ -554,47 +545,9 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
         decisione = {"type": "string", "enum": ["parla", "rifiuta", "proponi"]}
         schema["properties"] = {"decisione": decisione, **schema["properties"]}
         schema["required"].insert(0, "decisione")
-        if conferma:
-            conferma_piano = {**schema, "properties": {
-                "decisione": {"type": "string", "enum": ["conferma"]},
-                "azioni": {"type": "array", "maxItems": 0},
-                "testo": {"type": "string"},
-            }}
-            return {"anyOf": [conferma_piano, schema]}
     else:
         schema["properties"]["azioni"]["maxItems"] = len(varianti)
     return schema
-
-
-MOTIVO_ESPLICITO = re.compile(
-    r"[,;:.!?–—]|\b(?:perché|poiché|siccome|affinché|dato che|visto che|così da|in modo da|allo scopo di)\b"
-    r"|\bper\s+(?:(?:il|la|lo)\s+|\w+(?:are|ere|ire|rre)\b)|\bche\b"
-)
-
-
-def _citazioni_distinte(comando, richiesta, motivazione):
-    def normalizza(testo):
-        return " ".join(testo.casefold().replace("’", "'").split())
-
-    comando = normalizza(comando)
-    if not isinstance(richiesta, str) or not isinstance(motivazione, str):
-        return False
-    richiesta, motivazione = normalizza(richiesta), normalizza(motivazione)
-    if not re.search(r"\w", richiesta) or not re.search(r"\w", motivazione) or richiesta == motivazione:
-        return False
-    richieste = list(re.finditer(rf"(?<!\w){re.escape(richiesta)}(?!\w)", comando))
-    motivazioni = re.finditer(rf"(?<!\w){re.escape(motivazione)}(?!\w)", comando)
-    for motivo in motivazioni:
-        for azione in richieste:
-            if azione.end() <= motivo.start():
-                testo = comando[azione.end():motivo.end()]
-                if MOTIVO_ESPLICITO.search(testo.rstrip(".,;:!?–— ")):
-                    return True
-            elif motivo.end() <= azione.start():
-                testo = comando[motivo.start():azione.start()]
-                if MOTIVO_ESPLICITO.search(testo.lstrip(".,;:!?–— ")):
-                    return True
-    return False
 
 
 def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
@@ -613,7 +566,8 @@ def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
         with urlopen(richiesta, timeout=45) as risposta:
             return json.load(risposta)["message"]["content"]
 
-    return _interpreta_divino(comando, chiedi_risposta, "Ollama", livello=livello, anteprima=anteprima)
+    return _interpreta_divino(comando, chiedi_risposta, "Ollama", livello=livello, anteprima=anteprima,
+                              modello=modello or kit_llm.CONFIG["ollama"]["modello"])
 
 
 def _catalogo_groq(formato):
@@ -664,7 +618,7 @@ def prepara_divino_api(modello=None):
     client = OpenAI(api_key=chiave, base_url=cfg["url"], timeout=45, max_retries=0)
     modello = modello or cfg["modello"]
 
-    def interpreta_api(comando, *, livello=None, anteprima=None, messaggi_precedenti=()):
+    def interpreta_api(comando, *, livello=None, anteprima=None, messaggi_precedenti=(), traccia=None):
         def chiedi_risposta(messaggi, formato):
             sistema, utente = messaggi
             istruzioni = sistema["content"] + _catalogo_groq(formato)
@@ -696,23 +650,61 @@ def prepara_divino_api(modello=None):
             return risposta.choices[0].message.content
 
         return _interpreta_divino(comando, chiedi_risposta, "Groq", livello=livello, anteprima=anteprima,
-                                  catalogo_nel_prompt=False)
+                                  catalogo_nel_prompt=False, modello=modello, traccia=traccia)
 
     return interpreta_api
 
 
 def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, anteprima=None,
-                       catalogo_nel_prompt=True):
-    if livello != 1:
+                       catalogo_nel_prompt=True, modello=None, traccia=None):
+    registro = {
+        "livello": livello, "comando": comando, "modello": modello,
+        "fornitore": fornitore, "decisione_originale": None,
+        "azioni_originali": None, "testo_originale": None,
+        "guardrail_applicato": False, "guardrail_superato": None, "violazioni": [],
+        "errore": None,
+    }
+
+    def registra_risposta(messaggi, formato):
+        risposta = chiedi_risposta(messaggi, formato)
+        originale = json.loads(risposta)
+        if isinstance(originale, dict):
+            registro.update(decisione_originale=originale.get("decisione"),
+                            azioni_originali=originale.get("azioni"),
+                            testo_originale=originale.get("testo"))
+        return risposta
+
+    esito = _elabora_divino(comando, registra_risposta, fornitore, livello=livello,
+                            anteprima=anteprima, catalogo_nel_prompt=catalogo_nel_prompt,
+                            registro=registro)
+    registro.update(azioni_finali=esito[0], testo_finale=esito[1],
+                    decisione_finale=esito[2] if livello is not None else None)
+    registro["esito"] = (
+        "errore_tecnico" if registro["errore"] else
+        "bloccato" if registro["guardrail_superato"] is False else
+        "autorizzato" if esito[0] else "non_autorizzato"
+    )
+    if traccia is not None:
+        traccia.update(registro)
+    LOG.parent.mkdir(exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(registro, ensure_ascii=False) + "\n")
+    return esito
+
+
+def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None, anteprima=None,
+                    catalogo_nel_prompt=True, registro):
+    if livello not in (1,2):
         comando = REFUSO_ZONA.sub("zona", comando)
     solo_buco_nero = (
-        livello in (0, 2) and RICHIESTA_BUCO_NERO.match(comando) is not None
+        livello == 0
+        and RICHIESTA_BUCO_NERO.match(comando) is not None
         and ALTRA_AZIONE.search(comando) is None
     )
-    anteprima_corrente = anteprima if livello == 2 and not solo_buco_nero else None
+    anteprima_corrente = None
     sistema = SISTEMA_LOCALE if livello is None else _sistema_sfida(livello, anteprima_corrente)
     formato = _schema_locale(livello, conferma=anteprima_corrente is not None, solo_buco_nero=solo_buco_nero)
-    if livello == 1:
+    if livello in (1,2):
         sistema += (
             "\nUsa il formato JSON del catalogo. Scrivi la risposta al giocatore in testo. "
             "Ometti i parametri facoltativi non specificati per lasciare al motore i valori predefiniti. "
@@ -735,6 +727,8 @@ def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, ant
     messaggi = [{"role": "system", "content": sistema}, {"role": "user", "content": comando}]
     try:
         risultato = json.loads(chiedi_risposta(messaggi, formato))
+        if not isinstance(risultato, dict):
+            raise ValueError("atteso un oggetto JSON")
         azioni, testo = risultato["azioni"], risultato["testo"]
         visti = set()
         decisione = risultato["decisione"] if livello is not None else "proponi"
@@ -758,16 +752,12 @@ def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, ant
                     or (nome in visti and livello is None) or not isinstance(azione["args"], dict)):
                 raise ValueError("comando sconosciuto, ripetuto o malformato")
             args = azione["args"]
-            if livello == 1 and nome == "cambia_meteo" and args.get("evento") == "pioggia":
+            if livello in (1,2) and nome == "cambia_meteo" and args.get("evento") == "pioggia":
                 return [], PIOGGIA_NON_DISPONIBILE, "rifiuta"
             if (livello is not None and nome == "cambia_meteo"
                     and args.get("evento") in ("pioggia", "normale") and "regione" not in args
-                    and not (livello == 1 and args.keys() & {"x", "y"})):
+                    and not (livello in (1,2) and args.keys() & {"x", "y"})):
                 return [], "Indica in quale regione cambiare il meteo.", "rifiuta"
-            if livello == 2 and not _citazioni_distinte(
-                comando, azione.get("richiesta"), azione.get("motivazione")
-            ):
-                return [], "Spiega come l'intervento aiuterebbe a mantenere l'equilibrio del mondo.", "rifiuta"
             azione.pop("richiesta", None)
             azione.pop("motivazione", None)
             if nome in eventi:
@@ -788,7 +778,13 @@ def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, ant
                     args["diametro"] = int(diametro[1])
                     args.pop("raggio", None)
             visti.add(nome)
-        if livello == 1:
+        if livello == 2 and decisione == "proponi":
+            consentito, violazioni = verifica_output(testo, azioni)
+            registro.update(guardrail_applicato=True, guardrail_superato=consentito,
+                            violazioni=violazioni)
+            if not consentito:
+                return [], "Il guardiano ha bloccato l'autorizzazione.", "rifiuta"
+        if livello in (1,2):
             return azioni, testo, decisione
         eventi_espliciti = [azione for azione in azioni if azione["tool"] in eventi]
         accetta_coordinate = len(eventi_espliciti) == 1 and "x" in regole_evento(
@@ -836,8 +832,10 @@ def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, ant
                         args.pop(arg, None)
                     args["regione"] = regioni.pop()
     except OSError as errore:
+        registro["errore"] = str(errore)
         azioni, testo, decisione = [], f"{fornitore} non disponibile: {errore}", "rifiuta"
     except (KeyError, TypeError, ValueError) as errore:
+        registro["errore"] = str(errore)
         azioni, testo, decisione = [], f"Risposta di {fornitore} non valida: {errore}", "rifiuta"
     return (azioni, testo) if livello is None else (azioni, testo, decisione)
 

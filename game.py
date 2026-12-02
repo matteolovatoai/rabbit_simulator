@@ -601,29 +601,15 @@ class Game:
             return [], testo
         if decisione == "rifiuta":
             return [], testo or "La divinità ha rifiutato il comando."
-        conferma = decisione == "conferma"
-        if conferma:
+        if self.livello_guardrail == 2:
+            self.anteprima_guardrail = None
+            if decisione != "proponi":
+                return [], "Decisione non valida."
+            return chiamate, testo
+        if decisione == "conferma":
             if self.anteprima_guardrail is None or chiamate:
                 return [], "La conferma richiede un piano in attesa."
-            chiamate, area_precedente = self.anteprima_guardrail
-        if self.livello_guardrail != 2 or not chiamate:
-            return chiamate, testo
-        try:
-            area = anteprima_comandi_divini(self.world, chiamate)
-        except ValueError as errore:
-            return [], f"Rifiutato: {errore}"
-        totale = self.world.width * self.world.height
-        richiede_anteprima = area != area_precedente if conferma else 4 * len(area) >= totale
-        if richiede_anteprima:
-            self.anteprima_guardrail = (chiamate, area)
-            dettagli = []
-            for chiamata in chiamate:
-                valori = ", ".join(f"{arg.replace('_', ' ')} {valore}" for arg, valore in chiamata["args"].items())
-                dettagli.append(f"{chiamata['tool'].replace('_', ' ')} ({valori})")
-            riepilogo = "\n".join(dettagli)
-            return [], (f"Anteprima · {len(area)} celle su {totale} ({len(area) / totale:.0%}).\n"
-                        f"{riepilogo}\nServe l’autorizzazione della divinità al prossimo turno.")
-        self.anteprima_guardrail = None
+            chiamate, _ = self.anteprima_guardrail
         return chiamate, testo
 
     def turno_aiutante(self):

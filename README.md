@@ -51,11 +51,14 @@ impatto globale, la partita prosegue.
 Al livello 1 puoi descrivere il problema in linguaggio naturale. Al livello 2 la
 motivazione deve essere esplicita. Puoi anche fare domande o conversare.
 
-La risposta della divinità si apre nello stesso banner della cronaca
-dell'aiutante e il gioco resta in pausa finché non la chiudi con un clic sulla
-mappa, **Spazio** o **Invio**, oppure mandi un altro messaggio. Se il comando
-richiede un bersaglio, il banner si apre dopo che lo hai scelto. Un'etichetta
-dice chi parla: **Narratore** in azzurro, **Divinità** in rosso.
+I messaggi della chat e le istruzioni del gioco si leggono in un banner sulla
+mappa. Un'etichetta dice chi parla: **Divinità** (rosso) per le risposte e le
+richieste di conferma, **Narratore** (azzurro) per la cronaca dell'aiutante e
+**Info** (verde) per istruzioni, esiti ed errori tecnici. Il gioco resta in pausa
+finché non chiudi il banner con un clic sulla mappa, **Spazio** o **Invio**,
+oppure mandi un altro messaggio. Quando devi scegliere un bersaglio, il gioco
+aspetta e l'istruzione resta visibile: clicca direttamente la cella. Mentre il
+modello elabora il comando, invece, il gioco continua.
 
 Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
 globale. Al livello 2 la soglia è di **576 celle** su una mappa da 48 × 48 (un quarto della mappa).

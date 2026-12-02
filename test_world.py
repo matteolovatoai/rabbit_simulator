@@ -568,30 +568,6 @@ class WorldTests(unittest.TestCase):
             world.daytime_actions([rabbit], {rabbit.position})
         cerca.assert_not_called()
 
-    def test_reflexes_answer_each_attack_in_the_hit_region(self):
-        import aiutante
-        world = World(survival=True)
-        world.rabbits = [world.new_rabbit(64, 5)]               # un coniglio a nord
-        casi = {
-            "fuoco": {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}},
-            "rimuovi_erba": {"tool": "concime", "args": {"regione": "nord"}},
-            "terremoto": {"tool": "scava_tane", "args": {"regione": "nord"}},
-        }
-        for attacco, atteso in casi.items():
-            self.assertEqual(aiutante.riflesso(world, {"tool": attacco, "args": {}}, "nord"), [atteso])
-        siccita = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
-        self.assertEqual(aiutante.riflesso(world, siccita, "nord"),
-                         [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": "nord"}}])
-        fuga = aiutante.riflesso(world, {"tool": "epidemia", "args": {}}, "nord")
-        self.assertEqual(fuga[0]["tool"], "portale")
-        self.assertEqual(fuga[0]["args"]["da"], "nord")
-        self.assertNotEqual(fuga[0]["args"]["a"], "nord")
-        pioggia = {"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": "nord"}}
-        self.assertEqual(aiutante.riflesso(world, pioggia, "nord"), [])   # non è un attacco
-        self.assertEqual(aiutante.regione_colpita(world, siccita), "nord")
-        self.assertEqual(aiutante.regione_colpita(world, {"tool": "fuoco", "args": {}}, {(64, 5), (64, 120)}),
-                         "nord")                                # dove ci sono i conigli colpiti
-
     def test_local_helper_reads_ollama_tool_calls(self):
         import aiutante
         risposta = {"message": {"content": "", "tool_calls": [
@@ -1468,23 +1444,6 @@ class GuardrailTests(unittest.TestCase):
             game.applica_comando()
         return json.loads(apri.call_args.args[0].data)
 
-    def test_l_aiutante_reagisce_a_un_attacco_poi_va_in_ricarica(self):
-        from aiutante import RICARICA_RIFLESSO
-        from game import Game
-
-        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
-        self.addCleanup(game.executor.shutdown)
-        self.addCleanup(game.executor_aiutante.shutdown)
-        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
-        self.invia_risposta(game, "proponi", [attacco])
-        self.assertIn("riflesso contro cambia_meteo a nord", game.messaggi_aiutante[0])
-        self.assertEqual(game.world.meteo["nord"], "normale")      # la siccità è già tolta
-        self.assertEqual(game.riflesso_pronto_dal, game.world.tick + RICARICA_RIFLESSO)
-        self.assertEqual(game.memoria.diario[-1]["racconto"], "riflesso")
-        self.invia_risposta(game, "proponi", [attacco])             # subito di nuovo: in ricarica
-        self.assertIn("in ricarica", game.messaggi_aiutante[0])
-        self.assertEqual(game.world.meteo["nord"], "siccita")
-
     def test_la_cronaca_apre_il_banner_e_ferma_il_gioco(self):
         import pygame
         from game import Game
@@ -1515,8 +1474,9 @@ class GuardrailTests(unittest.TestCase):
         self.invia_risposta(game, "proponi", [attacco])
         fatti = "\n".join(game.cronista.fatti)
         self.assertIn("Attacco del giocatore: cambia_meteo(evento=siccita, regione=nord) a nord", fatti)
-        self.assertIn("Riflesso dell'aiutante: cambia_meteo(evento=normale, regione=nord)", fatti)
-        self.assertEqual(len(richieste), 1)                        # i riflessi non chiamano l'LLM
+        self.assertNotIn("Riflesso", fatti)                       # nessuna contromossa fuori dal turno
+        self.assertEqual(game.world.meteo["nord"], "siccita")      # l'attacco resta
+        self.assertEqual(len(richieste), 1)
 
     def test_il_banner_si_chiude_con_un_clic_sulla_mappa_e_rispetta_la_pausa(self):
         import pygame
@@ -1545,17 +1505,6 @@ class GuardrailTests(unittest.TestCase):
         game.cronaca_in_attesa = (mondo_vecchio, 1, vecchia)
         game.applica_cronaca()
         self.assertIsNone(game.cronaca_aperta)
-
-    def test_senza_aiutante_nessun_riflesso(self):
-        from game import Game
-
-        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True,
-                    aiuto=(lambda world, memoria: [], "nessuno", False))
-        self.addCleanup(game.executor.shutdown)
-        self.addCleanup(game.executor_aiutante.shutdown)
-        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
-        self.invia_risposta(game, "proponi", [attacco])
-        self.assertEqual(game.world.meteo["nord"], "siccita")
 
     def test_il_rettangolo_esplicito_congela_solo_l_acqua_al_suo_interno(self):
         from game import Game

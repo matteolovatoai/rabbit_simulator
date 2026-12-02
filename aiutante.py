@@ -180,35 +180,22 @@ def _regole(world):
             "la regione con più conigli")
 
 
-# ---------------------------------------------------------------- i riflessi
-RICARICA_RIFLESSO = TICKS_PER_DAY   # al massimo un riflesso al giorno (8 passi)
-
-# attacco del giocatore -> che cosa fa il riflesso nella regione colpita
-#   pioggia: l'erba bruciata o sciolta ricresce il doppio
-#   normale: toglie subito siccità, inverno o caldo
-#   concime: l'erba tolta torna a crescere anche lontano dall'acqua
-#   tane:    le tane crollate si riscavano
-#   fuga:    un portale porta i conigli dalla regione colpita alla regione più verde
-RIFLESSI = {
-    "fuoco": "pioggia", "lava": "pioggia", "incendio": "pioggia",
-    "siccita": "normale", "inverno": "normale", "caldo": "normale",
-    "rimuovi_erba": "concime", "ombra_permanente": "concime", "ghiaccio": "concime",
-    "distruggi_carote": "concime",
-    "terremoto": "tane",
-    "epidemia": "fuga", "meteore": "fuga", "tornado": "fuga", "buco_nero": "fuga",
-    "voragine": "fuga",
-}
+# ---------------------------------------------------------------- gli attacchi del giocatore
+# gli strumenti che colpiscono i conigli: la cronaca li racconta come attacchi
+ATTACCHI = {"fuoco", "lava", "incendio", "siccita", "inverno", "caldo", "rimuovi_erba",
+            "ombra_permanente", "ghiaccio", "distruggi_carote", "terremoto", "epidemia",
+            "meteore", "tornado", "buco_nero", "voragine"}
 
 
 def tipo_di_attacco(chiamata):
-    """Il nome dell'attacco nella tabella RIFLESSI, o None se non è un attacco
+    """Il nome dell'attacco (in ATTACCHI), o None se non è un attacco
     (pioggia, meteo normale, un portale del giocatore, acqua...)."""
     nome, args = chiamata["tool"], chiamata.get("args", {})
     if nome == "catastrofe":
         return args.get("tipo")
     if nome == "cambia_meteo":
         return args.get("evento") if args.get("evento") in ("siccita", "inverno", "caldo") else None
-    return nome if nome in RIFLESSI else None
+    return nome if nome in ATTACCHI else None
 
 
 def regione_colpita(world, chiamata, area=None):
@@ -226,35 +213,6 @@ def regione_colpita(world, chiamata, area=None):
         return regione
     popolazione = Counter(regione_di(r.x, r.y, lato) for r in world.rabbits)
     return popolazione.most_common(1)[0][0] if popolazione else None
-
-
-def riflesso(world, chiamata, regione):
-    """La contromossa immediata a un attacco nella regione: [chiamata] o []."""
-    tipo = tipo_di_attacco(chiamata)
-    mossa = RIFLESSI.get(tipo)
-    riflesso.motivo = ""
-    if mossa is None or regione is None or not world.rabbits:
-        return []
-    if mossa == "pioggia":
-        riflesso.motivo = f"dopo {tipo} a {regione} la pioggia fa ricrescere l'erba il doppio"
-        return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": regione}}]
-    if mossa == "normale":
-        riflesso.motivo = f"il meteo normale toglie subito {tipo} a {regione}"
-        return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": regione}}]
-    if mossa == "concime":
-        riflesso.motivo = f"dopo {tipo} a {regione} il concime fa tornare l'erba"
-        return [{"tool": "concime", "args": {"regione": regione}}]
-    if mossa == "tane":
-        riflesso.motivo = f"il terremoto ha fatto crollare le tane a {regione}: ne scavo di nuove"
-        return [{"tool": "scava_tane", "args": {"regione": regione}}]
-    s = stato(world)   # fuga: verso la regione più verde, meglio se con acqua
-    altre = [r for r in REGIONI_AIUTANTE if r != regione]
-    a = max(altre, key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
-    riflesso.motivo = f"dopo {tipo} a {regione} un portale porta i conigli a {a}, dove c'è più erba"
-    return [{"tool": "portale", "args": {"da": regione, "a": a}}]
-
-
-riflesso.motivo = ""
 
 
 DESCRIZIONI = {
@@ -322,12 +280,6 @@ nelle regioni vicine a quella della colonia aiuta i giovani a fermarsi lì.
 - Il portale (da, a) collega il punto più affollato della regione da con il punto più \
 erboso della regione a: i conigli che ci passano sopra cambiano regione. Serve a non \
 avere tutti i conigli in una zona sola.
-
-A ogni attacco del giocatore scatta da solo un riflesso (al massimo uno al giorno): \
-pioggia dopo fuoco e lava, meteo normale dopo siccità, inverno e caldo, concime dopo \
-che l'erba è stata tolta, tane nuove dopo un terremoto, un portale di fuga dopo \
-epidemie, meteore, tornado e buchi neri. Tu non devi rincorrere gli attacchi: pensa \
-alla strategia dei prossimi 5 giorni.
 
 Guarda lo stato del mondo e chiama esattamente uno strumento. Prima salva la colonia \
 dai pericoli vicini (inverno, siccità, epidemia, fame); se non c'è un pericolo, aiuta i \
@@ -399,7 +351,7 @@ def prime_frasi(testo, n):
 
 def cronaca(fatti, provider="groq", modello=None, timeout=60):
     """La cronaca degli ultimi giorni, scritta da un LLM a partire dai fatti
-    (attacchi, riflessi, azione del turno, come sta la colonia). provider
+    (attacchi, azione del turno, come sta la colonia). provider
     "groq" (kit_llm già configurato) o "locale" (Ollama). Restituisce "" se
     l'LLM non risponde: il gioco va avanti."""
     from urllib.request import Request, urlopen
@@ -435,7 +387,7 @@ def cronaca(fatti, provider="groq", modello=None, timeout=60):
 
 class Cronista:
     """Raccoglie i fatti fra una cronaca e l'altra: attacchi del giocatore,
-    riflessi e azione del turno, ciascuno con il suo motivo; alla fine aggiunge
+    e azione del turno, ciascuno con il suo motivo; alla fine aggiunge
     come è cambiata la colonia dall'ultima cronaca."""
     def __init__(self, world):
         self.fatti = []

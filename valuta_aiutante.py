@@ -6,8 +6,7 @@ metrica è il numero di conigli vivi alla fine del giorno 40, in media sui seed;
 dal g13 anche le regioni abitate (almeno 5 conigli): alla fine del giorno 40,
 il primo giorno in cui sono abitate tutte e 5 e la media giornaliera; e la
 copertura, la quota dei blocchi 16 x 16 della mappa con almeno un coniglio.
-Con --sfida si gioca sulla mappa della sfida, quella del gioco; con --riflessi
-dopo ogni attacco scatta anche il riflesso a regole dell'aiutante (aiutante.riflesso).
+Con --sfida si gioca sulla mappa della sfida, quella del gioco.
 --locale misura anche l'aiutante LLM sul modello locale (Ollama).
 
     python3 valuta_aiutante.py                       # nessuno, a_caso, regole
@@ -60,11 +59,9 @@ def copertura(world):
     return len(blocchi) / ((world.width // BLOCCO) * (world.height // BLOCCO))
 
 
-def partita(nome, seed, sfida=False, riflessi=False):
+def partita(nome, seed, sfida=False):
     from world import World
     world = World(seed, survival=sfida)
-    riflessi_fatti = []
-    pronto_dal = 0
     scegli = aiutante.AIUTANTI[nome]
     memoria = aiutante.Memoria()   # la usa solo llm_memoria; per gli altri è solo un registro
     azioni, popolazione, regioni, coperture = [], [], [], []
@@ -74,15 +71,7 @@ def partita(nome, seed, sfida=False, riflessi=False):
             giorno = world.tick // TICKS_PER_DAY + 1
             if giorno in ATTACCHI:
                 attacco = ATTACCHI[giorno]
-                regione = aiutante.regione_colpita(world, attacco)
                 esegui(world, attacco)
-                if riflessi and world.tick >= pronto_dal:
-                    for chiamata in aiutante.riflesso(world, attacco, regione):
-                        esito = esegui(world, chiamata, STRUMENTI_AIUTANTE)
-                        riflessi_fatti.append({"giorno": giorno, "chiamata": chiamata,
-                                               "eseguita": esito["eseguita"]})
-                        if esito["eseguita"]:
-                            pronto_dal = world.tick + aiutante.RICARICA_RIFLESSO
         world.step()
         if world.tick % TICKS_PER_DAY == 0:
             popolazione.append(len(world.rabbits))
@@ -115,7 +104,6 @@ def partita(nome, seed, sfida=False, riflessi=False):
             "regioni_per_giorno": regioni,
             "copertura_per_giorno": [round(c, 3) for c in coperture],
             "popolazione_per_giorno": popolazione, "azioni": azioni,
-            "riflessi": riflessi_fatti,
             "morti": {k.value: v for k, v in world.deaths.items()}}
 
 
@@ -124,7 +112,6 @@ def main():
     ap.add_argument("--llm", action="store_true", help="misura anche l'aiutante LLM (Groq)")
     ap.add_argument("--solo", help="misura solo questo aiutante")
     ap.add_argument("--sfida", action="store_true", help="nella mappa della sfida, quella del gioco")
-    ap.add_argument("--riflessi", action="store_true", help="dopo ogni attacco anche il riflesso dell'aiutante")
     ap.add_argument("--locale", action="store_true", help="misura anche l'aiutante LLM locale (Ollama)")
     opzioni = ap.parse_args()
     nomi = (["nessuno", "a_caso", "regole"] + (["llm", "llm_memoria"] if opzioni.llm else [])
@@ -140,8 +127,8 @@ def main():
     print(f"conigli vivi e regioni abitate (>= {SOGLIA_REGIONE} conigli) alla fine del giorno {GIORNI}, "
           f"seed {SEED}, mappa {mappa}")
     for nome in nomi:
-        partite = [partita(nome, seed, opzioni.sfida, opzioni.riflessi) for seed in SEED]
-        suffisso = ("_sfida" if opzioni.sfida else "") + ("_riflessi" if opzioni.riflessi else "")
+        partite = [partita(nome, seed, opzioni.sfida) for seed in SEED]
+        suffisso = "_sfida" if opzioni.sfida else ""
         with (CARTELLA / f"{nome}{suffisso}.jsonl").open("w") as f:
             for p in partite:
                 f.write(json.dumps(p, ensure_ascii=False) + "\n")

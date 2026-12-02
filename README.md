@@ -95,21 +95,11 @@ in tutta la mappa. Fa due cose:
   **Spazio** o **Invio**. Le azioni le decidono sempre le regole: l'LLM le
   racconta soltanto. `--racconto groq` (predefinito, con il modello locale di
   riserva), `--racconto locale` oppure `--racconto nessuno`.
-- **A ogni attacco reagisce subito con un riflesso**, al massimo uno al giorno
-  (8 tick di ricarica), nella regione dove l'attacco colpisce più conigli:
-
-| Attacco | Riflesso |
-| --- | --- |
-| fuoco, lava | pioggia |
-| siccità, inverno, caldo | meteo normale |
-| rimozione dell'erba, ombra, ghiaccio, carote distrutte | concime |
-| terremoto | tane nuove |
-| epidemia, meteore, tornado, buco nero, voragine | portale di fuga verso la regione più verde |
-
-La meteora globale non ha riflesso: se colpisce tutti, la partita finisce.
+- **Non reagisce agli attacchi da solo**: risponde solo nei suoi turni, ogni 5
+  giorni. Fra un turno e l'altro i tuoi attacchi colpiscono senza contromosse.
 
 Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
-`llm` (Groq, con la chiave nel `.env`) oppure `nessuno` (né strategia né riflessi).
+`llm` (Groq, con la chiave nel `.env`) oppure `nessuno`.
 `--modello-locale` cambia il modello Ollama sia della chat sia dell'aiutante.
 
 ## Tempo e simulazione

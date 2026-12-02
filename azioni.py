@@ -969,6 +969,39 @@ def _applica_nuovo_evento(world, nome, p, effetti_grafici=None):
 NUOVI_EVENTI = {"distruggi_carote", "terremoto", "ombra_permanente", "voragine", "buco_nero", "lava"}
 
 
+def bersaglia_comando_divino(world, chiamata, cella):
+    """Trasforma il punto scelto dal giocatore nel bersaglio del comando."""
+    x, y = cella
+    if not world.in_bounds(x, y):
+        raise ValueError("Scegli una cella sulla mappa.")
+    nome = chiamata["tool"]
+    args = chiamata["args"].copy()
+    if args.keys() & {"x_fine", "y_fine"}:
+        parametri_evento(nome, args, poteri_distruttivi=True)
+        args.update(x_fine=x + args["x_fine"] - args["x"], y_fine=y + args["y_fine"] - args["y"])
+        args.update(x=x, y=y)
+    elif args.get("regione") == "tutto" or (nome == "meteore" and args.get("diametro") == world.width):
+        pass  # Mantiene il bersaglio globale indicato nel comando.
+    else:
+        regione = regione_di(x, y, world.width)
+        if args.get("regione", regione) != regione:
+            raise ValueError(f"Scegli una cella nella regione autorizzata ({args['regione']}).")
+        regionale = (
+            nome == "cambia_meteo" or (nome in ("siccita", "epidemia") and "x" not in args)
+            or ("regione" in args and "x" not in args and (
+                nome == "ombra_permanente" or args.get("intera_regione")
+                or (nome == "ghiaccio" and args.get("porzione", "tutto") == "tutto")
+                or (nome in ("terremoto", "distruggi_carote") and "raggio" not in args
+                    and args.get("bersaglio", "centro") == "centro")
+            ))
+        )
+        if regionale:
+            args.update(regione=regione)
+        else:
+            args.update(x=x, y=y)
+    return {"tool": nome, "args": args}
+
+
 def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
     nome, args = chiamata["tool"], chiamata["args"]
     if nome not in (POTERI_SFIDA if poteri_distruttivi else EVENTI_DIVINI):
@@ -988,9 +1021,17 @@ def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
         elif nome == "rimuovi_erba" and args.get("regione") == "tutto":
             args = {arg: valore for arg, valore in args.items() if arg != "raggio"}
     parametri = parametri_evento(nome, args, poteri_distruttivi)
-    if nome in ("portale", "cambia_meteo"):
+    if nome == "portale":
         return parametri, False, None
     x, y = parametri.pop("x"), parametri.pop("y")
+    if nome == "cambia_meteo":
+        if x is not None:
+            if not world.in_bounds(x, y):
+                raise ValueError(f"La cella ({x}, {y}) è fuori dalla mappa.")
+            parametri["regione"] = regione_di(x, y, world.width)
+        if parametri["regione"] is None:
+            raise ValueError("Indica una regione o le coordinate per cambiare il meteo.")
+        return parametri, False, None
     x_fine, y_fine = parametri.pop("x_fine", None), parametri.pop("y_fine", None)
     cella = None
     if x is not None:
@@ -1009,6 +1050,7 @@ def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
         parametri.update(regione="area selezionata", area_limite=area)
     elif poteri_distruttivi and cella is not None and not globale and nome not in NUOVI_EVENTI:
         estensione = {"fuoco": {"raggio", "forma"}, "meteore": {"raggio", "diametro", "numero"},
+                      "ghiaccio": {"porzione", "massimo_celle"},
                       "tornado": {"larghezza", "durata_tick"}, "rimuovi_erba": {"raggio"}}
         if not args.keys() & estensione.get(nome, set()):
             parametri["area_limite"] = frozenset((cella,))

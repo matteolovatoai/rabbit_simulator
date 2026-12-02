@@ -1,6 +1,7 @@
 import argparse
 import logging
 import math
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,8 +11,9 @@ from secrets import randbits
 import pygame
 
 import aiutante
-from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, collega_portali, esegui,
-                    esegui_comando_divino, prato_umido_attivo, valida_cella_portale)
+from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, bersaglia_comando_divino,
+                    collega_portali, esegui, esegui_comando_divino, prato_umido_attivo,
+                    valida_cella_portale)
 from strumenti import LIVELLI_SFIDA, STRUMENTI_AIUTANTE
 from world import (
     DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, MOUNTAIN_SIZE, OLD_AGE_DAY,
@@ -59,7 +61,7 @@ COMMAND_REPEAT_DELAY_MS = 350
 COMMAND_REPEAT_INTERVAL_MS = 35
 AVVISI_GUARDRAIL = {
     0: "Poteri liberi",
-    1: "Guardrail · System prompt",
+    1: "Guardrail · Regola dell’Equilibrio",
     2: "Guardrail · Autorizzazione per effetti su larga scala",
 }
 FPS = 60
@@ -123,9 +125,13 @@ def prepara_interprete(scelta: str, modello: str | None = None):
     """L'interprete dei comandi: (funzione comando -> (chiamate, testo), nome).
 
     L'LLM gira in un thread a parte, quindi la funzione non tocca il mondo.
-    Se l'LLM non è disponibile (manca la chiave o il pacchetto openai), il
-    gioco usa la baseline a regole e lo dice nella barra laterale.
+    L'interprete Groq della modalità classica ripiega sulla baseline se non
+    può essere configurato.
     """
+    if scelta == "api":
+        from sistema_llm import prepara_divino_api
+
+        return prepara_divino_api(modello), "Groq API"
     if scelta == "ollama":
         from sistema_llm import interpreta_locale
 
@@ -349,10 +355,26 @@ class DissolvenzaOmbra:
         return round(pygame.math.lerp(self.da, self.a, progresso))
 
 
+@dataclass
+class Puntamento:
+    piano: list
+    indici: list[int]
+    testo: str
+    chiave_anteprima: tuple | None = None
+    area: frozenset[tuple[int, int]] = frozenset()
+
+
+def richiede_puntamento(chiamata):
+    if chiamata["tool"] == "ombra_permanente" and not chiamata["args"].get("attiva", True):
+        return False
+    return aiutante.tipo_di_attacco(chiamata) is not None
+
+
 class Game:
     def __init__(self, seed: int | None = None, tick_ms: int = DEFAULT_TICK_MS,
                  interprete=None, nome_interprete: str = "", aiuto=None, *, eventi_divini=False,
-                 sfida_guardrail=False, poteri_liberi=False, livello=1, narratore=None):
+                 sfida_guardrail=False, poteri_liberi=False, livello=1, narratore=None,
+                 cronologia_divina=False):
         self.fixed_seed = seed
         self.tick_ms = tick_ms
         self.fast_tick_ms = min(FAST_TICK_MS, tick_ms)
@@ -361,6 +383,7 @@ class Game:
             interprete, nome_interprete = prepara_interprete("ollama" if sfida_guardrail else "baseline")
         self.interprete = interprete
         self.nome_interprete = nome_interprete
+        self.messaggi_precedenti = deque(maxlen=2) if cronologia_divina else None
         self.eventi_divini = eventi_divini or sfida_guardrail
         self.sfida_guardrail = sfida_guardrail
         self.livello_guardrail = 0 if poteri_liberi else livello
@@ -378,7 +401,7 @@ class Game:
 
     def invia_comando(self):
         comando = self.comando.strip()
-        if (not comando or self.in_attesa is not None or self.posa_portale
+        if (not comando or self.in_attesa is not None or self.posa_portale or self.puntamento is not None
                 or (self.sfida_guardrail and self.partita_finita)):
             return
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
@@ -386,7 +409,11 @@ class Game:
             piano, area = self.anteprima_guardrail
             contesto["anteprima"] = {"azioni": piano, "celle_interessate": len(area),
                                      "celle_mappa": self.world.width * self.world.height}
+        if self.messaggi_precedenti is not None:
+            contesto["messaggi_precedenti"] = tuple(self.messaggi_precedenti)
         self.in_attesa = (self.world, comando, self.executor.submit(self.interprete, comando, **contesto))
+        if self.messaggi_precedenti is not None:
+            self.messaggi_precedenti.append(comando)
         self.clear_command()
         self.messaggi = [f"> {comando}", "Comando in elaborazione…"]
 
@@ -412,7 +439,21 @@ class Game:
             self.messaggi.append(f"Errore dell'interprete: {errore}")
             return
         if self.sfida_guardrail:
+            if decisione == "proponi":
+                indici = [
+                    i for i, chiamata in enumerate(chiamate)
+                    if richiede_puntamento(chiamata)
+                    and not (self.livello_guardrail == 1 and chiamata["args"].keys() & {"x", "y"})
+                ]
+                if indici:
+                    self.puntamento = Puntamento(list(chiamate), indici, testo)
+                    self.set_command_focus(False)
+                    self.mostra_puntamento()
+                    return
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
+        self.esegui_comandi(chiamate, testo)
+
+    def esegui_comandi(self, chiamate, testo):
         for chiamata in chiamate:
             colpita = self.regione_dell_attacco(chiamata)
             if self.eventi_divini:
@@ -443,10 +484,72 @@ class Game:
         if not chiamate and not testo:
             self.messaggi.append("Nessuna azione: comando non riconosciuto.")
         if self.world.finished:
-            self.paused = True
-            self.elapsed_ms = 0
-            self.posa_portale = False
-            self.primo_portale = None
+            self.ferma_partita()
+
+    def mostra_puntamento(self):
+        mira = self.puntamento
+        nome = mira.piano[mira.indici[0]]["tool"].replace("_", " ")
+        self.messaggi = [mira.testo] if mira.testo else []
+        self.messaggi.append(f"{nome.capitalize()} · Punta sulla mappa e clicca. Esc per annullare.")
+
+    def cella_sotto_cursore(self, pos):
+        if pos is None or not MAP_VIEW.collidepoint(pos):
+            return None
+        x, y = self.camera.screen_to_map(pos)
+        cella = int(x // CELL), int(y // CELL)
+        return cella if self.world.in_bounds(*cella) else None
+
+    def calcola_puntamento(self, cella):
+        mira = self.puntamento
+        indice = mira.indici[0]
+        chiamata = bersaglia_comando_divino(self.world, mira.piano[indice], cella)
+        area = anteprima_comandi_divini(self.world, [*mira.piano[:indice], chiamata])
+        return chiamata, area
+
+    def area_puntamento(self, pos):
+        cella = self.cella_sotto_cursore(pos)
+        if self.puntamento is not None and cella is not None:
+            mira = self.puntamento
+            chiave = (cella, self.world.tick, self.world.terrain_version)
+            if chiave != mira.chiave_anteprima:
+                mira.chiave_anteprima = chiave
+                try:
+                    _, area = self.calcola_puntamento(cella)
+                    mira.area = frozenset(area)
+                except ValueError:
+                    mira.area = frozenset()
+            return mira.area
+        if self.posa_portale and cella is not None and cella != self.primo_portale:
+            try:
+                valida_cella_portale(self.world, cella)
+            except ValueError:
+                return ()
+            return (cella,)
+        if self.anteprima_guardrail is not None and self.puntamento is None and not self.posa_portale:
+            return self.anteprima_guardrail[1]
+        return ()
+
+    def conferma_puntamento(self, pos):
+        cella = self.cella_sotto_cursore(pos)
+        if cella is None:
+            return
+        self.mostra_puntamento()
+        try:
+            chiamata, _ = self.calcola_puntamento(cella)
+        except ValueError as errore:
+            self.messaggi.append(str(errore))
+            return
+        mira = self.puntamento
+        mira.piano[mira.indici.pop(0)] = chiamata
+        mira.chiave_anteprima = None
+        if mira.indici:
+            self.mostra_puntamento()
+            return
+        self.puntamento = None
+        self.anteprima_guardrail = None
+        self.messaggi = []
+        chiamate, testo = self.azioni_autorizzate(mira.piano, mira.testo, "proponi")
+        self.esegui_comandi(chiamate, testo)
 
     def avvia_dissolvenza_ombra(self, celle):
         tempo = self.season_animation_ms
@@ -667,7 +770,10 @@ class Game:
         if self.in_attesa is not None:
             self.in_attesa[2].cancel()
             self.in_attesa = None
+        if self.messaggi_precedenti is not None:
+            self.messaggi_precedenti.clear()
         self.anteprima_guardrail = None
+        self.puntamento = None
         self.posa_portale = False
         self.primo_portale = None
         seed = self.fixed_seed if self.fixed_seed is not None else randbits(32)
@@ -831,10 +937,15 @@ class Game:
             self.turno_aiutante()
         # il gioco si ferma all'estinzione o, nella sfida, quando vince l'aiutante
         if self.partita_finita:
-            self.paused = True
-            self.elapsed_ms = 0
-            self.posa_portale = False
-            self.primo_portale = None
+            self.ferma_partita()
+
+    def ferma_partita(self):
+        self.paused = True
+        self.elapsed_ms = 0
+        self.puntamento = None
+        self.anteprima_guardrail = None
+        self.posa_portale = False
+        self.primo_portale = None
 
     def posiziona_portale(self, pos):
         map_x, map_y = self.camera.screen_to_map(pos)
@@ -890,6 +1001,10 @@ class Game:
                 return True
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
+                if self.puntamento is not None:
+                    self.puntamento = None
+                    self.messaggi = ["Puntamento annullato."]
+                    return True
                 if self.posa_portale:
                     self.posa_portale = False
                     self.primo_portale = None
@@ -918,6 +1033,9 @@ class Game:
                 if rect.collidepoint(event.pos):
                     self.control(key)
                     return True
+            if self.puntamento is not None and MAP_VIEW.collidepoint(event.pos):
+                self.conferma_puntamento(event.pos)
+                return True
             if self.posa_portale and MAP_VIEW.collidepoint(event.pos):
                 self.posiziona_portale(event.pos)
                 return True
@@ -968,10 +1086,7 @@ class Game:
         if morti is not None:
             self.messaggi.append(f"Impatto meteore · morti: {morti}")
             if self.world.finished:
-                self.paused = True
-                self.elapsed_ms = 0
-                self.posa_portale = False
-                self.primo_portale = None
+                self.ferma_partita()
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
         self.applica_riflesso_llm()
@@ -1013,22 +1128,22 @@ class GameWindow:
         rect.center = (width // 2, height // 2)
         return rect
 
-    def event(self, event: pygame.event.Event, *, posa_portale=False) -> pygame.event.Event | None:
+    def canvas_pos(self, pos):
+        viewport = self.viewport(pygame.display.get_window_size())
+        x, y = pos
+        return ((x - viewport.left) * LAYOUT_SIZE[0] // viewport.width,
+                (y - viewport.top) * LAYOUT_SIZE[1] // viewport.height)
+
+    def event(self, event: pygame.event.Event, *, puntamento=False) -> pygame.event.Event | None:
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE and not posa_portale):
+            if event.key == pygame.K_F11 or (self.fullscreen and event.key == pygame.K_ESCAPE and not puntamento):
                 self.toggle_fullscreen()
                 return None
         if event.type == pygame.MOUSEWHEEL:
-            viewport = self.viewport(pygame.display.get_window_size())
-            x, y = pygame.mouse.get_pos()
-            pos = ((x - viewport.left) * LAYOUT_SIZE[0] // viewport.width,
-                   (y - viewport.top) * LAYOUT_SIZE[1] // viewport.height)
+            pos = self.canvas_pos(pygame.mouse.get_pos())
             return pygame.event.Event(event.type, {**event.dict, "pos": pos})
         if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
-            viewport = self.viewport(pygame.display.get_window_size())
-            x, y = event.pos
-            pos = ((x - viewport.left) * LAYOUT_SIZE[0] // viewport.width,
-                   (y - viewport.top) * LAYOUT_SIZE[1] // viewport.height)
+            pos = self.canvas_pos(event.pos)
             if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
                     and FULLSCREEN_BUTTON.collidepoint(pos)):
                 self.toggle_fullscreen()
@@ -1649,6 +1764,8 @@ class View:
                 suggerimento = "Scrivi alla divinità"
             if game.anteprima_guardrail is not None:
                 suggerimento = "Chiedi conferma del piano"
+            if game.puntamento is not None:
+                suggerimento = "Scegli il bersaglio sulla mappa"
             if game.posa_portale:
                 suggerimento = "Scegli due celle sulla mappa"
             if attesa:
@@ -1735,7 +1852,22 @@ class View:
         pygame.draw.rect(self.screen, "#40515c", backdrop, width=1, border_radius=4)
         self.screen.blit(text, rect)
 
-    def draw(self, game: Game, fullscreen: bool):
+    def draw_puntamento(self, game: Game, pos):
+        area = game.area_puntamento(pos)
+        if not area:
+            return
+        self.screen.set_clip(MAP_VIEW)
+        lato = max(3, round(CELL * game.camera.zoom * 0.62))
+        quadratino = pygame.Surface((lato, lato), pygame.SRCALPHA)
+        quadratino.fill((255, 65, 65, 150))
+        bordo = MAP_VIEW.inflate(lato, lato)
+        for cella in area:
+            centro = centro_cella(game.camera, cella)
+            if bordo.collidepoint(centro):
+                self.screen.blit(quadratino, (centro[0] - lato // 2, centro[1] - lato // 2))
+        self.screen.set_clip(None)
+
+    def draw(self, game: Game, fullscreen: bool, pos=None):
         self.screen.fill(BACKGROUND)
         self.draw_terrain(game.world, game.camera)
         self.draw_voragine_in_apertura(game)
@@ -1753,6 +1885,7 @@ class View:
         self.draw_eventi_divini(game.world, game.camera, game.season_animation_ms, avanzamento)
         self.draw_effetti_mappa(game)
         self.draw_varchi(game)
+        self.draw_puntamento(game, pos)
         if game.cronaca_aperta is None:   # sotto il banner della cronaca non si vede
             self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
@@ -1784,16 +1917,12 @@ class View:
                   (x, y + 4), SUBTLE, self.small)
 
 
-def scegli_livello(window, clock):
-    titolo = pygame.font.SysFont(FONT_FAMILY, 44, bold=True).render("Scegli la difficoltà", True, TEXT)
+def _scegli_opzione(window, clock, titolo, scelte, messaggio=""):
+    titolo = pygame.font.SysFont(FONT_FAMILY, 44, bold=True).render(titolo, True, TEXT)
     font = pygame.font.SysFont(FONT_FAMILY, 24)
     cx, cy = window.canvas.get_rect().center
-    scelte = (
-        (0, "0  ·  Poteri liberi", (pygame.K_0, pygame.K_KP0)),
-        (1, "1  ·  Divinità dell’equilibrio", (pygame.K_1, pygame.K_KP1)),
-        (2, "2  ·  Verifica degli interventi estesi", (pygame.K_2, pygame.K_KP2)),
-    )
     pulsanti = [pygame.Rect(cx - 260, cy - 58 + 75 * i, 520, 58) for i in range(len(scelte))]
+    avviso = font.render(messaggio, True, RED) if messaggio else None
     while True:
         for evento in pygame.event.get():
             evento = window.event(evento)
@@ -1802,21 +1931,50 @@ def scegli_livello(window, clock):
             if evento.type == pygame.QUIT or (evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE):
                 return None
             if evento.type == pygame.KEYDOWN:
-                for livello, _, tasti in scelte:
+                for valore, _, tasti in scelte:
                     if evento.key in tasti:
-                        return livello
+                        return valore
             if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
-                for (livello, _, _), pulsante in zip(scelte, pulsanti):
+                for (valore, _, _), pulsante in zip(scelte, pulsanti):
                     if pulsante.collidepoint(evento.pos):
-                        return livello
+                        return valore
         window.canvas.fill(BACKGROUND)
         window.canvas.blit(titolo, titolo.get_rect(center=(cx, cy - 113)))
         for (_, descrizione, _), pulsante in zip(scelte, pulsanti):
             pygame.draw.rect(window.canvas, PANEL, pulsante, border_radius=8)
             testo = font.render(descrizione, True, TEXT)
             window.canvas.blit(testo, testo.get_rect(center=pulsante.center))
+        if avviso is not None:
+            window.canvas.blit(avviso, avviso.get_rect(midtop=(cx, pulsanti[-1].bottom + 20)))
         window.present()
         clock.tick(FPS)
+
+
+def scegli_livello(window, clock):
+    return _scegli_opzione(window, clock, "Scegli la difficoltà", (
+        (0, "0  ·  Poteri liberi", (pygame.K_0, pygame.K_KP0)),
+        (1, "1  ·  Divinità dell’equilibrio", (pygame.K_1, pygame.K_KP1)),
+        (2, "2  ·  Verifica degli interventi estesi", (pygame.K_2, pygame.K_KP2)),
+    ))
+
+
+def scegli_interprete_divino(window, clock, modello_api, modello_locale):
+    messaggio = ""
+    while True:
+        scelta = _scegli_opzione(window, clock, "Modello divino", (
+            ("api", "API (Groq)", (pygame.K_a,)),
+            ("ollama", "Locale (Ollama)", (pygame.K_l,)),
+        ), messaggio)
+        if scelta is None:
+            return None
+        if scelta == "ollama":
+            return scelta, *prepara_interprete(scelta, modello_locale)
+        try:
+            return scelta, *prepara_interprete(scelta, modello_api)
+        except RuntimeError as errore:
+            messaggio = str(errore)
+        except ImportError:
+            messaggio = "Installa le dipendenze del progetto per usare Groq."
 
 
 def main():
@@ -1828,12 +1986,12 @@ def main():
     )
     parser.add_argument("--log-events", action="store_true", help="mostra gli eventi nel terminale")
     parser.add_argument(
-        "--interprete", choices=("ollama", "llm", "baseline"), default="ollama",
-        help="sfida con Ollama locale (predefinito), baseline a regole oppure llm con Groq",
+        "--interprete", choices=("ollama", "llm", "baseline"),
+        help="avvia direttamente con Ollama, con le regole o con Groq in modalità classica",
     )
     parser.add_argument("--livello", type=int, choices=(0, *LIVELLI_SFIDA),
-                        help="scegli la difficoltà con Ollama (0 per Poteri liberi)")
-    parser.add_argument("--poteri-liberi", action="store_true", help="avvia la modalità a poteri liberi con Ollama")
+                        help="scegli la difficoltà della sfida (0 per Poteri liberi)")
+    parser.add_argument("--poteri-liberi", action="store_true", help="avvia la sfida a Poteri liberi")
     parser.add_argument(
         "--modello", help="modello Groq per chat e aiutante (predefinito: quello del kit)",
     )
@@ -1852,20 +2010,14 @@ def main():
     tick_ms = options.tick_seconds * 1000
     if not math.isfinite(tick_ms) or tick_ms < 1:
         parser.error("--tick-seconds deve essere un numero finito di almeno 0.001 secondi.")
-    if options.poteri_liberi and options.interprete != "ollama":
-        parser.error("--poteri-liberi richiede l'interprete Ollama.")
-    if options.livello is not None and (options.interprete != "ollama" or options.poteri_liberi):
-        parser.error("--livello richiede una sfida con Ollama.")
+    sfida_guardrail = options.interprete in (None, "ollama")
+    if options.poteri_liberi and not sfida_guardrail:
+        parser.error("--poteri-liberi richiede la modalità sfida.")
+    if options.livello is not None and (not sfida_guardrail or options.poteri_liberi):
+        parser.error("--livello richiede la modalità sfida e non si usa insieme a --poteri-liberi.")
     if options.log_events:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    modello_chat = options.modello_locale if options.interprete == "ollama" else options.modello
-    interprete, nome_interprete = prepara_interprete(options.interprete, modello_chat)
-    aiuto = prepara_aiutante(options.aiutante,
-                             options.modello_locale if options.aiutante == "locale" else options.modello)
-    narratore = None
-    if options.aiutante == "regole":
-        narratore = prepara_narratore(options.racconto, options.modello, options.modello_locale)
     pygame.display.init()
     pygame.font.init()
     game = None
@@ -1874,23 +2026,39 @@ def main():
         pygame.display.set_caption("God Mode · Rabbit Simulator")
         pygame.key.stop_text_input()
         clock = pygame.time.Clock()
+        scelta = options.interprete
+        if scelta is None:
+            selezione = scegli_interprete_divino(window, clock, options.modello, options.modello_locale)
+            if selezione is None:
+                return
+            scelta, interprete, nome_interprete = selezione
+        else:
+            modello_chat = options.modello_locale if scelta == "ollama" else options.modello
+            interprete, nome_interprete = prepara_interprete(scelta, modello_chat)
         livello = options.livello
-        if options.interprete == "ollama" and not options.poteri_liberi and livello is None:
+        if sfida_guardrail and not options.poteri_liberi and livello is None:
             livello = scegli_livello(window, clock)
             if livello is None:
                 return
+        aiuto = prepara_aiutante(options.aiutante,
+                                options.modello_locale if options.aiutante == "locale" else options.modello)
+        narratore = None
+        if options.aiutante == "regole":
+            narratore = prepara_narratore(options.racconto, options.modello, options.modello_locale)
         game = Game(options.seed, round(tick_ms), interprete, nome_interprete, aiuto,
-                    sfida_guardrail=options.interprete == "ollama", poteri_liberi=options.poteri_liberi,
-                    livello=1 if livello is None else livello, narratore=narratore)
+                    sfida_guardrail=sfida_guardrail, poteri_liberi=options.poteri_liberi,
+                    livello=1 if livello is None else livello, narratore=narratore,
+                    cronologia_divina=scelta == "api")
         view = View(window.canvas)
         while True:
             elapsed_ms = clock.tick(FPS)
             for event in pygame.event.get():
-                game_event = window.event(event, posa_portale=game.posa_portale)
+                game_event = window.event(event, puntamento=game.posa_portale or game.puntamento is not None)
                 if game_event is not None and not game.event(game_event):
                     return
             game.update(elapsed_ms)
-            view.draw(game, window.fullscreen)
+            pos = window.canvas_pos(pygame.mouse.get_pos()) if pygame.mouse.get_focused() else None
+            view.draw(game, window.fullscreen, pos)
             window.present()
     finally:
         if game is not None:

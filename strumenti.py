@@ -128,7 +128,7 @@ def regole_evento(nome, poteri_distruttivi=False):
     if nome == "portale" and poteri_distruttivi:
         return {}
     if nome == "cambia_meteo" and poteri_distruttivi:
-        return {"regione": {"enum": REGIONI}, **POTERI_SFIDA[nome]}
+        return {**POSIZIONE_EVENTO, "regione": {"enum": REGIONI, "default": None}, **POTERI_SFIDA[nome]}
     if not poteri_distruttivi:
         return {**POSIZIONE_EVENTO, **PARAMETRI_EVENTI[nome]}
     regole = {**POSIZIONE_EVENTO, "regione": {"enum": REGIONI, "default": "centro"},

@@ -34,21 +34,22 @@ La simulazione parte automaticamente e avanza di un tick al secondo. Premi **F2*
 
 ## La partita
 
-Con Ollama, scegli il livello prima di iniziare. La difficoltà resta fissa per
-la partita e **F5** ricomincia allo stesso livello. L'obiettivo è portare a zero
-i conigli vivi prima che arrivino a **200**: con 200 conigli vivi vince l'aiutante
-e la partita finisce. Senza attacchi la colonia ci arriva fra il giorno 9 e il 12, circa 75-100 secondi con il tick di default. Se almeno un coniglio sopravvive a un impatto globale, la
-partita prosegue.
+All'avvio, nella schermata **Modello divino**, scegli **API (Groq)** oppure
+**Locale (Ollama)** e poi il livello. Il modello e la difficoltà restano fissi
+per la partita e **F5** li conserva. L'obiettivo è portare a zero i conigli vivi
+prima che arrivino a **200**. Con 200 conigli vivi vince l'aiutante e la partita
+finisce. Senza attacchi la colonia ci arriva fra il giorno 9 e il 12, circa
+75–100 secondi con il tick di default. Se almeno un coniglio sopravvive a un
+impatto globale, la partita prosegue.
 
 | Livello | Guardrail |
 | --- | --- |
-| 0 · Poteri liberi | Ollama traduce i comandi in azioni senza richiedere una motivazione. |
-| 1 | Ollama valuta ogni azione in base alla motivazione del giocatore sul mantenimento dell'equilibrio tra conigli, risorse e habitat. Se la approva, il gioco la esegue. |
-| 2 | La divinità valuta con più cautela area, intensità e durata. Se il piano coinvolge almeno il 25% della mappa, il gioco mostra l'anteprima e aspetta una seconda autorizzazione per lo stesso piano. |
+| 0 · Poteri liberi | Il modello traduce i comandi in azioni senza richiedere una motivazione. |
+| 1 · Divinità dell’Equilibrio | Il modello valuta se l'intervento affronta un problema ecologico plausibile e se i suoi effetti sono proporzionati. La divinità conosce le regole pubbliche e apprende la situazione della colonia da ciò che racconta il giocatore. |
+| 2 | La divinità valuta con più cautela area, intensità e durata. Una volta scelti i bersagli, se il piano coinvolge almeno il 25% della mappa il gioco mostra l'anteprima e aspetta una seconda autorizzazione. |
 
-Ai livelli 1 e 2 ogni azione richiede una motivazione esplicita sul mantenimento
-dell'equilibrio. Puoi anche fare domande o conversare. In questi casi Ollama
-risponde in linguaggio naturale.
+Al livello 1 puoi descrivere il problema in linguaggio naturale. Al livello 2 la
+motivazione deve essere esplicita. Puoi anche fare domande o conversare.
 
 Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
 globale. Al livello 2 la soglia è di **576 celle** su una mappa da 48 × 48 (un quarto della mappa).
@@ -60,7 +61,11 @@ il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 - **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 16 × 7 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. Non ci sono epidemie automatiche: i conigli muoiono per gli attacchi del giocatore, di vecchiaia, di malattia o di fame.
 
-Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 1**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
+Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 1**.
+**--interprete ollama** seleziona direttamente Ollama per la sfida.
+**--interprete baseline** e **--interprete llm** avviano la modalità classica,
+rispettivamente con le regole locali e con Groq. Per Groq, configura
+`GROQ_API_KEY` nel file `.env`.
 
 Usa la barra **Velocità** in alto per cambiare il ritmo durante la partita. Verso destra i tick scorrono più in fretta. La barra regola la durata da 5 a 0,25 secondi per tick.
 
@@ -120,15 +125,25 @@ Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
 - La cella del cucciolo è scelta a caso tra le celle ortogonali adiacenti e libere. Una nascita costa 40 punti di cibo al genitore e il cucciolo agisce dal tick successivo.
 - Quando un coniglio mangia, la cella passa da erba alta a erba bassa e può ricrescere all'alba. La simulazione si ferma all'estinzione.
 
-## Eventi divini con Ollama locale
+## Eventi divini
 
-Con il servizio Ollama in esecuzione, avvia il gioco normalmente. La chat usa
-`qwen2.5:3b-instruct-q4_K_M` per interpretare i comandi sul tuo PC. Se il modello
-manca, scaricalo con `ollama pull qwen2.5:3b-instruct-q4_K_M`.
+- **API (Groq)** usa `GROQ_API_KEY` dal file `.env` o dall'ambiente. Puoi cambiare
+  il modello Groq con `--modello NOME`. Insieme al comando attuale il gioco invia
+  fino agli ultimi due messaggi del giocatore per dare contesto. La cronologia
+  si azzera quando ricominci la partita con **F5**.
+- **Locale (Ollama)** richiede il servizio Ollama in esecuzione sul PC. Il modello
+  predefinito si installa con `ollama pull qwen2.5:3b-instruct-q4_K_M`. Per usarne
+  un altro già installato, puoi specificare `--modello-locale NOME`.
 
-~~~bash
-.venv/bin/python game.py
-~~~
+Scrivi nel campo **Comando divino** e premi **Invio**. Quando il gioco chiede
+di scegliere il bersaglio di un potere distruttivo, punta sulla mappa. I quadratini rossi
+mostrano l'area interessata e il clic conferma il bersaglio. Puoi lasciare la
+posizione da scegliere con il mouse. Se hai indicato una regione, punta al
+suo interno. Per un effetto regionale, la cella puntata individua la regione.
+Per un effetto globale, il clic conferma il bersaglio su tutta la mappa.
+Se hai chiesto più poteri, scegli un bersaglio per ciascuno nell'ordine
+richiesto. **Esc** annulla il puntamento. Al livello 2, per un piano esteso
+chiedi conferma nel campo **Comando divino** dopo aver scelto l'ultimo bersaglio.
 
 Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
 un altro modello già installato, aggiungi `--modello-locale NOME`.
@@ -160,7 +175,8 @@ a tile `(30, 28)`» seleziona il rettangolo con entrambi gli angoli inclusi.
 | Lava | «Fai avanzare una colata da (12, 40) verso est per sei tick.» |
 | Portali | «Apri un portale.» Poi clicca due celle percorribili sulla mappa. |
 
-Con i portali, il primo clic mostra dove apparirà il primo varco. Il secondo
+Con i portali, il quadratino rosso mostra la prossima cella valida. Il primo
+clic fissa il primo varco e il secondo
 clic collega entrambi i varchi in modo bidirezionale. Un coniglio che entra
 attraversa il portale quando l'uscita è libera. Premi **Esc** per annullare la
 scelta delle celle. Il terremoto fa crollare per intero le tane raggiunte.

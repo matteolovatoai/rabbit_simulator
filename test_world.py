@@ -1672,13 +1672,13 @@ class GuardrailTests(unittest.TestCase):
         game.applica_cronaca()
         self.assertIn("Azione del turno", richieste[0])
         self.assertIn("Perché:", richieste[0])                     # il motivo delle regole
-        self.assertEqual(game.cronaca_aperta, (1, "Ti racconto la settimana."))
+        self.assertEqual(game.banner_aperto, ("Narratore", "Ti racconto la settimana.", 1))
         self.assertTrue(game.paused)
         tick = game.world.tick
         game.update(5000)
         self.assertEqual(game.world.tick, tick)                    # fermo finché il banner è aperto
         game.event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0))
-        self.assertIsNone(game.cronaca_aperta)
+        self.assertIsNone(game.banner_aperto)
         self.assertFalse(game.paused)                              # riprende com'era
         attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
         self.invia_risposta(game, "proponi", [attacco])
@@ -1697,10 +1697,67 @@ class GuardrailTests(unittest.TestCase):
         self.addCleanup(game.executor.shutdown)
         self.addCleanup(game.executor_aiutante.shutdown)
         game.paused = True                                         # il giocatore aveva messo in pausa
-        game.apri_cronaca(3, "Testo.")
+        game.apri_banner("Narratore", "Testo.", 3)
         game.event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=MAP_VIEW.center))
-        self.assertIsNone(game.cronaca_aperta)
+        self.assertIsNone(game.banner_aperto)
         self.assertTrue(game.paused)                               # resta in pausa
+
+    def test_la_risposta_della_divinita_apre_il_banner_e_ferma_il_gioco(self):
+        import pygame
+        from game import Game
+
+        for tasto in (pygame.K_SPACE, pygame.K_RETURN):
+            with self.subTest(tasto=tasto):
+                game = Game(seed=123, sfida_guardrail=True)
+                self.addCleanup(game.executor.shutdown)
+                self.addCleanup(game.executor_aiutante.shutdown)
+                game.set_command_focus(True)                       # come dopo aver scritto il comando
+                self.invia_risposta(game, "rifiuta", testo="I conigli stanno bene così.")
+                self.assertEqual(game.banner_aperto,
+                                 ("Divinità", "I conigli stanno bene così.", 1))
+                tick = game.world.tick
+                game.update(5000)
+                self.assertEqual(game.world.tick, tick)
+                game.event(pygame.event.Event(pygame.KEYDOWN, key=tasto, mod=0))
+                if tasto == pygame.K_SPACE:
+                    game.event(pygame.event.Event(pygame.TEXTINPUT, text=" "))
+                self.assertIsNone(game.banner_aperto)
+                self.assertFalse(game.paused)
+                self.assertEqual(game.comando, "")
+
+    def test_con_un_bersaglio_il_banner_si_apre_dopo_il_clic(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco], testo="Così sia.")
+        self.assertIsNone(game.banner_aperto)
+        self.clicca_mappa(game, (60, 24))
+        self.assertIn("Fatto:", game.banner_aperto[1])
+        self.assertIn("Così sia.", game.banner_aperto[1])
+        self.assertTrue(game.paused)
+
+    def test_un_nuovo_messaggio_chiude_il_banner_e_i_banner_non_si_coprono(self):
+        from concurrent.futures import Future
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        self.invia_risposta(game, "parla", testo="Prima.")
+        cronaca = Future()
+        cronaca.set_result("La settimana.")
+        game.cronaca_in_attesa = (game.world, 1, cronaca)
+        game.applica_cronaca()
+        self.assertEqual(game.banner_aperto[1], "Prima.")          # la cronaca aspetta
+        self.invia_risposta(game, "parla", testo="Seconda.")
+        self.assertEqual(game.banner_aperto[1], "Seconda.")
+        game.chiudi_banner()
+        self.assertFalse(game.paused)
+        game.applica_cronaca()
+        self.assertEqual(game.banner_aperto[1], "La settimana.")
 
     def test_una_cronaca_della_partita_di_prima_non_si_apre(self):
         from concurrent.futures import Future
@@ -1715,7 +1772,7 @@ class GuardrailTests(unittest.TestCase):
         game.reset()
         game.cronaca_in_attesa = (mondo_vecchio, 1, vecchia)
         game.applica_cronaca()
-        self.assertIsNone(game.cronaca_aperta)
+        self.assertIsNone(game.banner_aperto)
 
     def test_il_rettangolo_esplicito_congela_solo_l_acqua_al_suo_interno(self):
         from game import Game

@@ -20,7 +20,8 @@ from world import (
 )
 
 
-CELL = 896 // MAP_SIZE   # 7 px con la mappa da 128, 14 px con quella da 64
+LIMITE_CONIGLI = 200   # nella sfida: con 200 conigli vivi vince l'aiutante
+CELL = 896 // MAP_SIZE   # 7 px con la mappa da 128, 14 con quella da 64, 18 con quella da 48
 RABBIT_FILL = 1.0   # il coniglio sta dentro la sua cella: lato lungo = lato della cella
 CARROT_SIZE = (12 * CELL // 7, 12 * CELL // 7)
 BURROW_SIZE = ((2 * RAGGIO_TANA + 1) * CELL,) * 2   # il cerchio della tana
@@ -378,7 +379,7 @@ class Game:
     def invia_comando(self):
         comando = self.comando.strip()
         if (not comando or self.in_attesa is not None or self.posa_portale
-                or (self.sfida_guardrail and self.world.finished)):
+                or (self.sfida_guardrail and self.partita_finita)):
             return
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
         if self.anteprima_guardrail is not None:
@@ -429,6 +430,8 @@ class Game:
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
             if esito["eseguita"] and chiamata["tool"] != "portale":
                 self.cronista.comando(chiamata, colpita, esito["messaggio"])
+            if esito["eseguita"] and colpita is not None:
+                self.programma_riflesso(chiamata, colpita)
             if chiamata["tool"] == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
@@ -534,6 +537,80 @@ class Game:
             area = None
         return aiutante.regione_colpita(self.world, chiamata, area)
 
+    def programma_riflesso(self, attacco, regione: str):
+        """L'aiutante ha visto l'attacco: reagisce fra RITARDO_RIFLESSO passi, se è ancora in tempo."""
+        scadenza = self.world.tick + aiutante.RITARDO_RIFLESSO
+        self.riflessi_in_attesa.append((scadenza, attacco, regione))
+        nome = aiutante.tipo_di_attacco(attacco)
+        self.messaggi_aiutante = [f"Aiutante: ha visto {nome} a {regione}; reagisce fra "
+                                  f"{aiutante.RITARDO_RIFLESSO} tick, se l'attacco è ancora in corso."]
+        self.versione_aiutante += 1
+
+    def riflessi_scaduti(self):
+        """Dopo ogni passo: i riflessi il cui tempo di reazione è passato."""
+        pronti = [r for r in self.riflessi_in_attesa if r[0] <= self.world.tick]
+        self.riflessi_in_attesa = [r for r in self.riflessi_in_attesa if r[0] > self.world.tick]
+        for _, attacco, regione in pronti:
+            self.reagisci(attacco, regione)
+
+    def reagisci(self, attacco, regione: str):
+        """Il riflesso dell'aiutante: lo sceglie l'aiutante dei turni (regole o LLM),
+        solo se l'attacco è ancora in corso."""
+        if self.world.finished:
+            return
+        giorno = self.world.tick // TICKS_PER_DAY + 1
+        nome = aiutante.tipo_di_attacco(attacco)
+        if not aiutante.attacco_in_corso(self.world, attacco):
+            self.mostra_aiutante(f"Aiutante, giorno {giorno}: troppo tardi contro {nome} a {regione}.",
+                                 "l'attacco è già finito")
+            return
+        accaduto = f"Attacco del giocatore: {nome} a {regione}, ancora in corso."
+        if self.aiuto_in_thread:
+            if self.riflesso_llm is not None:
+                return   # l'LLM sta già rispondendo a un altro attacco
+            testo = aiutante.testo_riflesso(self.world, self.memoria, attacco, regione)
+            future = self.executor_aiutante.submit(self.aiuto, testo)
+            self.riflesso_llm = (self.world, giorno, attacco, regione, accaduto, future)
+            self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): cerca una risposta a {nome} a {regione}…"]
+            self.versione_aiutante += 1
+            return
+        chiamate = aiutante.contromossa(self.world, attacco, regione)
+        self.applica_contromossa(giorno, attacco, regione, accaduto, chiamate, aiutante.contromossa.motivo)
+
+    def applica_riflesso_llm(self):
+        """La contromossa dell'aiutante LLM: vale solo se l'attacco è ancora in corso quando arriva."""
+        if self.riflesso_llm is None or not self.riflesso_llm[-1].done():
+            return
+        mondo, giorno, attacco, regione, accaduto, future = self.riflesso_llm
+        self.riflesso_llm = None
+        if mondo is not self.world or self.world.finished:
+            return
+        try:
+            chiamate, testo = future.result()
+        except Exception as errore:
+            chiamate, testo = [], f"Errore dell'aiutante: {errore}"
+        if not aiutante.attacco_in_corso(self.world, attacco):
+            nome = aiutante.tipo_di_attacco(attacco)
+            self.mostra_aiutante(f"Aiutante, giorno {giorno}: troppo tardi contro {nome} a {regione}.",
+                                 "l'attacco è finito prima della risposta")
+            return
+        self.applica_contromossa(giorno, attacco, regione, accaduto, chiamate, testo)
+
+    def applica_contromossa(self, giorno: int, attacco, regione: str, accaduto: str, chiamate, motivo: str):
+        nome = aiutante.tipo_di_attacco(attacco)
+        chiamata = chiamate[0] if chiamate else None
+        if chiamata is None:
+            self.memoria.registra(self.world, accaduto, None, "nessuna contromossa", "riflesso")
+            self.mostra_aiutante(f"Aiutante, giorno {giorno}: nessuna risposta a {nome} a {regione}.",
+                                 "nessuna azione")
+            return
+        esito = esegui(self.world, chiamata, STRUMENTI_AIUTANTE)
+        effetto = esito["messaggio"] if esito["eseguita"] else f"rifiutato: {esito['messaggio']}"
+        self.memoria.registra(self.world, accaduto, chiamata, effetto, "riflesso")
+        self.mostra_aiutante(f"Aiutante, giorno {giorno}: riflesso contro {nome} a {regione}.", effetto)
+        if esito["eseguita"]:
+            self.cronista.azione("Riflesso dell'aiutante", chiamata, motivo, effetto)
+
     def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
         """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
         il racconto (con l'LLM) e l'effetto."""
@@ -615,6 +692,9 @@ class Game:
         self.memoria = aiutante.Memoria()
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
         self.turno_in_ritardo = False
+        self.vince_aiutante = False    # nella sfida: la colonia è arrivata a LIMITE_CONIGLI
+        self.riflessi_in_attesa = []   # (passo, attacco, regione): i riflessi in attesa del tempo di reazione
+        self.riflesso_llm = None       # (mondo, giorno, attacco, regione, accaduto, future) con l'aiutante LLM
         self.versione_aiutante = 0
         self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
         self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca
@@ -710,10 +790,14 @@ class Game:
             return False
         return True
 
+    @property
+    def partita_finita(self) -> bool:
+        return self.world.finished or self.vince_aiutante
+
     def control(self, key: int):
         if key == pygame.K_F5:
             self.reset()
-        elif key == pygame.K_F2 and not self.world.finished:
+        elif key == pygame.K_F2 and not self.partita_finita:
             self.paused = not self.paused
             self.elapsed_ms = 0
         elif key == pygame.K_F3 and self.paused:
@@ -740,10 +824,13 @@ class Game:
 
     def advance_tick(self):
         self.world.step(avanza_meteore=False)
-        if aiutante.e_il_turno(self.world) and not self.world.finished:
+        self.riflessi_scaduti()
+        if self.sfida_guardrail and len(self.world.rabbits) >= LIMITE_CONIGLI:
+            self.vince_aiutante = True
+        if aiutante.e_il_turno(self.world) and not self.partita_finita:
             self.turno_aiutante()
-        # il gioco si ferma solo all'estinzione
-        if self.world.finished:
+        # il gioco si ferma all'estinzione o, nella sfida, quando vince l'aiutante
+        if self.partita_finita:
             self.paused = True
             self.elapsed_ms = 0
             self.posa_portale = False
@@ -887,6 +974,7 @@ class Game:
                 self.primo_portale = None
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
+        self.applica_riflesso_llm()
         self.applica_cronaca()
         if self.paused:
             return
@@ -1476,7 +1564,8 @@ class View:
         self.text(a_capo(meteo_testo, self.small, CONTROLS_WIDTH)[0], (x, 382), SUBTLE, self.small)
 
         for i, (label, count) in enumerate((
-            ("Conigli vivi", len(world.rabbits)),
+            ("Conigli vivi", f"{len(world.rabbits)} / {LIMITE_CONIGLI}" if game.sfida_guardrail
+             else len(world.rabbits)),
             ("Nascite", world.births),
             ("Erba alta", self.tall_grass),
             ("Erba bassa", self.short_grass),
@@ -1495,7 +1584,11 @@ class View:
 
         pygame.draw.line(self.screen, "#40515c", (x, 569), (SIDEBAR.right - SIDEBAR_INSET, 569))
         rabbit = next((r for r in world.rabbits if r.id == game.selected_id), None)
-        if world.finished:
+        if game.vince_aiutante:
+            self.text("Vince l'aiutante", (x, 578), RED, self.title)
+            self.text(f"I conigli sono arrivati a {LIMITE_CONIGLI}.", (x, 615), TEXT, self.small)
+            self.text("Premi F5 per ricominciare", (x, 635), TEXT, self.small)
+        elif world.finished:
             titolo = "Vittoria · zero conigli" if game.sfida_guardrail else "Partita finita"
             self.text(titolo, (x, 578), ACCENT if game.sfida_guardrail else RED, self.title)
             self.text("Premi F5 per ricominciare", (x, 615), TEXT)
@@ -1590,10 +1683,10 @@ class View:
             righe += a_capo(messaggio, self.small, CONTROLS_WIDTH)[:massimo]
         for i, riga in enumerate(righe):
             self.text(riga, (x, 844 + 16 * i), SUBTLE, self.small)
-        if not game.world.finished:
+        if not game.partita_finita:
             available = game.sfida_guardrail or game.world.last_restore_day != game.world.day
             if game.sfida_guardrail:
-                label = "Obiettivo · zero conigli vivi"
+                label = f"Obiettivo · zero conigli prima di {LIMITE_CONIGLI}"
             else:
                 label = "Ripristino erba disponibile" if available else "Prossimo ripristino all'alba"
             self.text(label, (x, 894), ACCENT if available else SUBTLE, self.small)
@@ -1614,13 +1707,15 @@ class View:
     def draw_controls(self, game: Game, fullscreen: bool):
         self.text("God Mode", (CONTROLS_X, 28), font=self.title)
         mode = "In pausa" if game.paused else "In corso"
-        if game.world.finished:
+        if game.vince_aiutante:
+            mode = "Vince l'aiutante"
+        elif game.world.finished:
             mode = "Popolazione estinta"
         self.text(f"{mode}  ·  Seme {game.world.seed}", (CONTROLS_X, 61), SUBTLE, self.small)
 
         for key, rect, label in BUTTONS:
             enabled = key == pygame.K_F5 or (
-                not game.world.finished and (key != pygame.K_F3 or game.paused)
+                not game.partita_finita and (key != pygame.K_F3 or game.paused)
             )
             pygame.draw.rect(self.screen, CONTROL if enabled else BACKGROUND, rect, border_radius=6)
             self.text(label, (rect.x + 9, rect.y + 4), TEXT if enabled else SUBTLE, self.small)

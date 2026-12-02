@@ -36,7 +36,8 @@ La simulazione parte automaticamente e avanza di un tick ogni mezzo secondo. Pre
 
 Con Ollama, scegli il livello prima di iniziare. La difficoltà resta fissa per
 la partita e **F5** ricomincia allo stesso livello. L'obiettivo è portare a zero
-i conigli vivi. Se almeno un coniglio sopravvive a un impatto globale, la
+i conigli vivi prima che arrivino a **200**: con 200 conigli vivi vince l'aiutante
+e la partita finisce. Senza attacchi la colonia ci arriva fra il giorno 9 e il 12. Se almeno un coniglio sopravvive a un impatto globale, la
 partita prosegue.
 
 | Livello | Guardrail |
@@ -50,13 +51,13 @@ dell'equilibrio. Puoi anche fare domande o conversare. In questi casi Ollama
 risponde in linguaggio naturale.
 
 Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
-globale. Al livello 2 la soglia è di **1.024 celle** su una mappa da 64 × 64 (un quarto della mappa).
+globale. Al livello 2 la soglia è di **576 celle** su una mappa da 48 × 48 (un quarto della mappa).
 Per più azioni nella stessa richiesta, le celle sovrapposte contano una volta.
 Se cambia l'area di un piano esteso in attesa, il gioco aggiorna l'anteprima
 prima di eseguirlo. Usa `--livello 0`, `--livello 1` o `--livello 2` per saltare
 il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 
-- **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 21 × 9 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
+- **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 16 × 7 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. Non ci sono epidemie automatiche: i conigli muoiono per gli attacchi del giocatore, di vecchiaia, di malattia o di fame.
 
 Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
@@ -95,8 +96,16 @@ in tutta la mappa. Fa due cose:
   **Spazio** o **Invio**. Le azioni le decidono sempre le regole: l'LLM le
   racconta soltanto. `--racconto groq` (predefinito, con il modello locale di
   riserva), `--racconto locale` oppure `--racconto nessuno`.
-- **Non reagisce agli attacchi da solo**: risponde solo nei suoi turni, ogni 5
-  giorni. Fra un turno e l'altro i tuoi attacchi colpiscono senza contromosse.
+- **Reagisce agli attacchi, ma solo se è ancora in tempo.** Dopo un tuo
+  attacco l'aiutante ci mette mezzo giorno (4 tick) a reagire. Se a quel punto
+  l'attacco è ancora in corso (siccità, inverno o caldo che durano, fuoco e
+  ghiaccio non spenti, lava, tornado, ondate di epidemia, buchi neri, ombra), la
+  contromossa la sceglie l'aiutante dei turni: le regole (pioggia dopo il fuoco,
+  meteo normale dopo siccità e inverno, concime dopo ombra e ghiaccio, portale di
+  fuga dagli altri) o l'LLM, se lo hai scelto. Con l'LLM la contromossa vale solo
+  se arriva mentre l'attacco è ancora in corso. Gli attacchi istantanei (erba
+  tolta, carote distrutte, terremoto, voragine) e le meteore arrivano prima che
+  l'aiutante possa rispondere.
 
 Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
 `llm` (Groq, con la chiave nel `.env`) oppure `nessuno`.
@@ -106,7 +115,7 @@ Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
 
 - Il mondo parte al giorno 1, tick 0. Il calendario ha otto tick numerati da 0 a 7. Da 0 a 4 è giorno, da 5 a 7 è notte. Ogni aggiornamento porta il mondo al tick successivo.
 - Ogni coniglio conserva il proprio tick globale di nascita. Dal giorno di vita 16 aumenta il rischio di morte per vecchiaia e appare un teschio rosso.
-- La mappa è una matrice 64 × 64 di terreni, con celle grandi il doppio sullo schermo (14 px). Con la variabile d'ambiente `GODMODE_MAPPA=128` si torna alla mappa da 128 × 128 su cui sono state tarate le regole: sulla mappa da 64 le lunghezze della geografia sono a metà, e le quantità legate all'area a un quarto (registro, g13). Le coordinate partono dall'angolo in alto a sinistra. I cinque conigli iniziali sono in una lista e partono a distanza di Manhattan di almeno 5 tile tra ogni coppia.
+- La mappa è una matrice 48 × 48 di terreni, con celle da 18 px sullo schermo. Con la variabile d'ambiente `GODMODE_MAPPA=64` o `GODMODE_MAPPA=128` si passa alle mappe più grandi; le regole sono state tarate su quella da 128: sulle mappe più piccole le lunghezze della geografia si scalano con il lato e le quantità legate all'area con l'area (registro, g13). Le coordinate partono dall'angolo in alto a sinistra. I cinque conigli iniziali sono in una lista e partono a distanza di Manhattan di almeno 4 tile tra ogni coppia.
 - Di giorno i conigli cercano l'erba alta raggiungibile più vicina. Chi è bloccato riprova una volta. Durante la notte i conigli dormono. Il cibo si consuma una volta al giorno, alla fine: 10 punti (30 d'inverno, 20 col caldo, il 40% in letargo, niente in tana o dopo una carota). Muore di fame chi arriva alla fine del giorno con 0 di cibo.
 - La cella del cucciolo è scelta a caso tra le celle ortogonali adiacenti e libere. Una nascita costa 40 punti di cibo al genitore e il cucciolo agisce dal tick successivo.
 - Quando un coniglio mangia, la cella passa da erba alta a erba bassa e può ricrescere all'alba. La simulazione si ferma all'estinzione.
@@ -125,10 +134,10 @@ Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
 un altro modello già installato, aggiungi `--modello-locale NOME`.
 
 Scrivi nel campo **Comando divino** e premi **Invio**. Puoi indicare una regione,
-una tile, un rettangolo o tutta la mappa con qualsiasi tool. In `(57, 37)`,
-57 è la colonna e 37 la riga. La cella `(0, 0)` è in alto a sinistra ed entrambe
-le coordinate vanno da 0 a 63. Per esempio, «Ghiaccia l'acqua da tile `(26, 28)`
-a tile `(37, 36)`» seleziona il rettangolo con entrambi gli angoli inclusi.
+una tile, un rettangolo o tutta la mappa con qualsiasi tool. In `(40, 28)`,
+40 è la colonna e 28 la riga. La cella `(0, 0)` è in alto a sinistra ed entrambe
+le coordinate vanno da 0 a 47. Per esempio, «Ghiaccia l'acqua da tile `(18, 20)`
+a tile `(30, 28)`» seleziona il rettangolo con entrambi gli angoli inclusi.
 
 | Evento | Esempio di comando |
 | --- | --- |
@@ -137,18 +146,18 @@ a tile `(37, 36)`» seleziona il rettangolo con entrambi gli angoli inclusi.
 | Tornado | «Tornado da nord verso est, largo 3 celle, fermati al lago.» |
 | Meteore | «Fai cadere una meteora di diametro 7 al centro.» |
 | Epidemia | «Epidemia lieve a nord in due ondate, risparmiando il letargo.» |
-| Ghiaccio | «Ghiaccia l'acqua da tile (20, 30) a tile (35, 44) per due giorni.» |
+| Ghiaccio | «Ghiaccia l'acqua da tile (18, 20) a tile (30, 28) per due giorni.» |
 | Siccità | «Fai arrivare la siccità a est.» |
 | Meteora globale | «Lancia una meteora grande quanto la mappa.» |
 | Rimozione globale dell'erba | «Rimuovi tutta l'erba dalla mappa.» |
 | Carote | «Distruggi tutte le carote a nord.» |
 | Meteo | «Porta un'ondata di caldo a sud per tre giorni.» |
 | Epidemia con sintomi | «Scatena a nord un'epidemia che faccia vagare i conigli a caso per otto tick.» |
-| Terremoto | «Fai crollare le tane entro un raggio di 5 celle da (60, 40).» |
-| Buco nero | «Apri un buco nero a (64, 40) con raggio 5 per quattro tick.» |
-| Voragine | «Apri una voragine di 12 celle da (48, 30) verso est.» |
+| Terremoto | «Fai crollare le tane entro un raggio di 3 celle da (30, 15).» |
+| Buco nero | «Apri un buco nero a (40, 28) con raggio 3 per quattro tick.» |
+| Voragine | «Apri una voragine di 8 celle da (30, 15) verso est.» |
 | Ombra | «Oscura il prato a nord.» Poi «Revoca l'ombra a nord.» |
-| Lava | «Fai avanzare una colata da (35, 40) verso est per sei tick.» |
+| Lava | «Fai avanzare una colata da (12, 40) verso est per sei tick.» |
 | Portali | «Apri un portale.» Poi clicca due celle percorribili sulla mappa. |
 
 Con i portali, il primo clic mostra dove apparirà il primo varco. Il secondo

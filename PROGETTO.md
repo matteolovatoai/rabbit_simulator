@@ -48,7 +48,7 @@ La **baseline**, nel senso del corso, è un'altra cosa: l'interprete dei comandi
 
 | Elemento | Valore iniziale |
 | --- | --- |
-| Dimensione della mappa | 64 × 64 tile (128 × 128 con `GODMODE_MAPPA=128`) |
+| Dimensione della mappa | 48 × 48 tile (64 o 128 con `GODMODE_MAPPA`) |
 | Terreno | Tutte le 16.384 tile sono erba |
 | Acqua | Assente |
 | Popolazione | 5 conigli |

@@ -29,7 +29,7 @@ from functools import lru_cache
 
 from strumenti import POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
 from world import (
-    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, in_scala, in_scala_area, HUNGER_PER_DAY, TICKS_PER_DAY, WEATHER_DAYS,
+    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, in_scala, in_scala_area, in_scala_su, HUNGER_PER_DAY, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_DAY, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
     Terrain, Tornado, TrattoTornado, World,
 )
@@ -1294,7 +1294,7 @@ def ricrescita_del_giorno(world):
     return len(scelte) + ricrescita_riva(world) + ricrescita_concime(world) + sparsa
 
 
-RAGGIO_RIVA = in_scala(3)        # celle di distanza dall'acqua (anche in diagonale)
+RAGGIO_RIVA = in_scala_su(3)        # celle di distanza dall'acqua (anche in diagonale)
 PROBABILITA_RIVA = 0.25  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
 
 

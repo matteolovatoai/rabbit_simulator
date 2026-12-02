@@ -77,7 +77,7 @@ La prima versione non deve ancora definire il comando per creare acqua, ma il mo
 
 Un giorno completo del mondo dura 8 passi logici, detti anche frame: 5 di luce seguiti da 3 di notte. Un passo logico è un aggiornamento delle regole, indipendente dalla frequenza di disegno dello schermo.
 
-Di giorno i conigli possono mangiare o muoversi. Di notte dormono e continuano a consumare la riserva di cibo. L'età avanza a ogni passo. Le nascite avvengono durante i passi diurni in cui il genitore mangia.
+Di giorno i conigli possono mangiare o muoversi. Di notte dormono. Il cibo si consuma una volta al giorno, alla fine. L'età avanza a ogni passo. Le nascite avvengono durante i passi diurni in cui il genitore mangia.
 
 Il ciclo del mondo è condiviso, mentre l'età è personale. Un coniglio nato al passo globale 12 ha vissuto 8 passi al passo 20: ha completato il primo giorno di vita ed entra nel secondo, indipendentemente dalla fase del mondo.
 
@@ -119,7 +119,7 @@ Se non può mangiare durante il giorno, prova a muoversi, salvo il blocco dovuto
 
 Ogni pasto trasforma l'erba in terra, aggiunge 30 punti alla riserva fino a un massimo di 100 e incrementa il conteggio dei pasti. Anche un pasto a riserva piena consuma l'erba e conta come pasto.
 
-Dopo le azioni e le nascite, ogni coniglio già attivo consuma 5 punti di cibo con meteo normale, anche di notte. Quando la riserva arriva a 0, il coniglio ha un passo di margine. Se al passo successivo non mangia, muore alla fine di quel passo.
+Alla fine di ogni giorno (l'ultimo passo, dopo le azioni e le nascite) ogni coniglio già attivo consuma 10 punti di cibo con meteo normale, 30 d'inverno, 20 col caldo, il 40% in letargo; niente in tana o nel giorno in cui mangia una carota. Chi arriva alla fine del giorno con 0 punti, cioè ci era arrivato la sera prima e non ha mangiato, muore di fame. Fino a g13 il consumo era di 5 punti a ogni passo (registro).
 
 ## 7. Movimento e occupazione delle celle
 
@@ -145,7 +145,7 @@ Se un coniglio che deve muoversi non trova nessuna direzione percorribile, viene
 
 Chi riesce a muoversi nella seconda scansione aggiorna subito la propria posizione. Chi resta bloccato aspetta il passo successivo: non esiste una terza scansione, neppure se un coniglio controllato successivamente libera una cella utile.
 
-Questo controllo aggiuntivo riguarda soltanto il movimento. Il consumo di cibo si applica una volta sola per passo. Di notte i conigli restano fermi.
+Questo controllo aggiuntivo riguarda soltanto il movimento. Il consumo di cibo si applica una volta sola, alla fine del giorno. Di notte i conigli restano fermi.
 
 ## 8. Riproduzione
 
@@ -153,7 +153,7 @@ Un coniglio si riproduce da solo se, dal giorno di vita 3 al 7 inclusi, mangia e
 
 Dopo le azioni, il motore cerca una cella adiacente in una delle quattro direzioni cardinali, libera e non acquatica. Se più genitori sono idonei, il motore li valuta in ordine di identificativo. Se ci sono più celle libere intorno a un genitore, sceglie a caso. Se manca spazio, il coniglio conserva il cibo del pasto e servirà un nuovo pasto qualificante per tentare un'altra nascita.
 
-Ogni nascita costa 40 punti di cibo al genitore, che resta fermo fino all'alba successiva. Nella sfida un parto è una cucciolata di 1 o 2 cuccioli, nelle celle libere attorno al genitore: il secondo cucciolo costa altri 20 punti. Può comunque mangiare l'erba sulla propria cella secondo le regole del pasto. Il costo della nascita si applica prima del consumo del passo. Con meteo normale, un coniglio con 60 punti sale a 90 dopo il pasto, scende a 50 con la nascita e chiude il passo a 45.
+Ogni nascita costa 40 punti di cibo al genitore, che resta fermo fino all'alba successiva. Nella sfida un parto è una cucciolata di 1 o 2 cuccioli, nelle celle libere attorno al genitore: il secondo cucciolo costa altri 20 punti. Può comunque mangiare l'erba sulla propria cella secondo le regole del pasto. Il costo della nascita si applica subito. Con meteo normale, un coniglio con 60 punti sale a 90 dopo il pasto e scende a 50 con la nascita; alla fine del giorno ne perde altri 10.
 
 Il figlio nasce con 100 punti di cibo, al giorno di vita 1 e con zero pasti. Occupa subito la sua cella e diventa attivo dal passo successivo.
 
@@ -161,7 +161,7 @@ Il figlio nasce con 100 punti di cibo, al giorno di vita 1 e con zero pasti. Occ
 
 Le cause di morte sono:
 
-- **Fame** se il coniglio inizia il passo con 0 punti di cibo e lo conclude senza mangiare.
+- **Fame** se il coniglio arriva alla fine del giorno con 0 punti di cibo.
 - **Malattia** se il coniglio muore nel sorteggio del 2% all'inizio del giorno del mondo.
 - **Vecchiaia** se il coniglio muore nel sorteggio all'inizio di un giorno di vita dal 16° in poi.
 - **Annegamento:** trasformazione in acqua della cella occupata.
@@ -181,7 +181,7 @@ L'ordine concordato è aggiornamento del tempo, controllo della mortalità e ric
 4. **Eseguire le azioni diurne.** Per ogni coniglio scegliere pasto o movimento secondo le regole. Aggiornare subito terreno e occupazione. Raccogliere i conigli senza movimento possibile nella seconda lista.
 5. **Ricontrollare i bloccati.** Scorrere una sola volta la seconda lista. Di notte saltare entrambe le scansioni: i conigli dormono.
 6. **Verificare le nascite.** Controllare i conigli in età riproduttiva che hanno almeno 90 punti di cibo dopo il pasto del passo corrente. Se la nascita è possibile, occupare la cella del cucciolo, togliere 40 punti al genitore e bloccarne il movimento fino all'alba.
-7. **Consumare il cibo.** Scalare 5 punti con meteo normale a ogni coniglio già attivo. Rimuovere chi ha iniziato il passo con 0 punti di cibo e non ha mangiato. I cuccioli appena nati iniziano a consumare cibo dal passo successivo.
+7. **Consumare il cibo**, solo alla fine del giorno. Rimuovere chi ha 0 punti di cibo; agli altri scalare 10 punti con meteo normale. I cuccioli appena nati consumano dalla fine del giorno successivo al passo di nascita.
 8. **Mostrare il risultato.** Aggiornare mappa, popolazione, risorse e indicatori. Se la popolazione è zero, terminare la partita; altrimenti passare al passo successivo.
 
 Una cella liberata da una morte per fame torna disponibile per il movimento e le nascite dal passo successivo.
@@ -215,7 +215,7 @@ Le verifiche del motore devono includere i seguenti comportamenti:
 
 - Mai due conigli nella stessa cella e mai un movimento attraverso acqua o altri conigli.
 - Nessun pasto in passi consecutivi e nessun movimento o pasto notturno.
-- Cibo consumato una sola volta per passo, anche per chi viene ricontrollato, con un passo di margine quando la riserva arriva a 0.
+- Cibo consumato una sola volta al giorno, alla fine, con un giorno di margine quando la riserva arriva a 0.
 - Un coniglio inizialmente bloccato può usare uno spazio liberato nella prima scansione; dopo la seconda non ci sono altri tentativi.
 - Riproduzione disponibile dal passo di vita 16 al 55. Sorteggio per malattia al primo passo elaborato di ogni giorno del mondo. Sorteggio per vecchiaia e indicatore di età dal giorno di vita 16.
 - Nascita dopo un singolo pasto che lascia almeno 90 punti di cibo al genitore, con una cella libera. La nascita costa 40 punti e blocca il movimento del genitore fino all'alba successiva.
@@ -254,7 +254,7 @@ Il limite giornaliero parte da 5 celle e viene moltiplicato per la media dei mol
 | normale | × 1 | nessuno |
 | pioggia | × 2 | nessuno |
 | siccita | × 0,3 | nessuno |
-| inverno | × 0 (l'erba non ricresce) | si consumano 15 punti di cibo per passo (5 con meteo normale, sezione 6) |
+| inverno | × 0 (l'erba non ricresce) | si consumano 30 punti di cibo al giorno (10 con meteo normale, sezione 6) |
 
 ### 13.3 Effetti delle catastrofi
 

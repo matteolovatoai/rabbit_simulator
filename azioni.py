@@ -29,8 +29,8 @@ from functools import lru_cache
 
 from strumenti import POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
 from world import (
-    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, MAP_SIZE, in_scala, in_scala_area, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
-    WINTER_HUNGER_PER_TICK, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
+    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, MAP_SIZE, in_scala, in_scala_area, HUNGER_PER_DAY, TICKS_PER_DAY, WEATHER_DAYS,
+    WINTER_HUNGER_PER_DAY, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
     Terrain, Tornado, TrattoTornado, World,
 )
 from world import REGIONS as REGIONI
@@ -1369,7 +1369,7 @@ def ricrescita_sparsa(world):
 
 
 PROBABILITA_CAROTA = in_scala_area(0.3)   # nella sfida: all'alba nasce una carota con probabilità 30% (circa una ogni 3 giorni)
-PASSI_CAROTA = 5       # chi mangia una carota non consuma cibo per 5 passi
+
 
 
 def nascono_carote(world):
@@ -1386,10 +1386,10 @@ def nascono_carote(world):
 
 
 def mangia_carota(world, rabbit):
-    """Il coniglio mangia la carota della sua cella: per PASSI_CAROTA passi non consuma cibo."""
+    """Il coniglio mangia la carota della sua cella: quel giorno non consuma cibo."""
     world.carote.discard(rabbit.position)
     world.terrain_version += 1
-    rabbit.carrot_until = world.tick + PASSI_CAROTA - 1   # 5 passi, contando questo
+    rabbit.carrot_until = (world.tick // TICKS_PER_DAY + 1) * TICKS_PER_DAY   # fino alla fine del giorno
 
 
 def ricrescita_riva(world):
@@ -1411,14 +1411,14 @@ def ricrescita_riva(world):
 
 
 def consumo_fame(world, rabbit):
-    """I punti di cibo che il coniglio consuma in questo passo."""
+    """I punti di cibo che il coniglio consuma alla fine del giorno."""
     regione = regione_di(rabbit.x, rabbit.y, world.width)
     if rabbit.position in getattr(world, "tane", ()):
         return 0   # nella tana non si consuma cibo
     if world.tick <= rabbit.carrot_until:
-        return 0   # dopo una carota, PASSI_CAROTA passi senza consumare cibo
+        return 0   # una carota salta il consumo del giorno
     meteo = world.meteo[regione]
-    consumo = {"inverno": WINTER_HUNGER_PER_TICK, "caldo": 2 * HUNGER_PER_TICK}.get(meteo, HUNGER_PER_TICK)
+    consumo = {"inverno": WINTER_HUNGER_PER_DAY, "caldo": 2 * HUNGER_PER_DAY}.get(meteo, HUNGER_PER_DAY)
     if in_letargo(world, rabbit):
         consumo = round(consumo * FAME_IN_LETARGO)
     return consumo

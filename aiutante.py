@@ -219,7 +219,7 @@ def regione_colpita(world, chiamata, area=None):
 # ---------------------------------------------------------------- i riflessi, con il tempo di reazione
 # Dopo un attacco del giocatore l'aiutante ci mette RITARDO_RIFLESSO passi a reagire.
 # Se a quel punto l'attacco è ancora in corso, risponde; se è già finito, è troppo tardi.
-RITARDO_RIFLESSO = TICKS_PER_DAY // 2   # mezzo giorno: 4 passi, 2 secondi con il tick di default
+RITARDO_RIFLESSO = TICKS_PER_DAY // 2   # mezzo giorno: 4 passi, 4 secondi con il tick di default
 
 # la contromossa dell'aiutante a regole, per tipo di attacco
 #   pioggia: l'erba bruciata o sciolta ricresce il doppio

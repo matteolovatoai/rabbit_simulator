@@ -47,7 +47,7 @@ BUTTONS = (
     (pygame.K_F3, pygame.Rect(RIGHT_BUTTON_X, 92, BUTTON_WIDTH, 30), "F3  Un tick"),
     (pygame.K_F5, pygame.Rect(CONTROLS_X, 130, BUTTON_WIDTH, 30), "F5  Ricomincia"),
 )
-DEFAULT_TICK_MS = 500
+DEFAULT_TICK_MS = 1000
 FAST_TICK_MS = 250
 SLOW_TICK_MS = 5000
 SPEED_STEP_MS = 250

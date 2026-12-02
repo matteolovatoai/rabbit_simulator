@@ -29,7 +29,7 @@ from functools import lru_cache
 
 from strumenti import POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, normalizza, parametri_evento, valida
 from world import (
-    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
+    GRASS_REGROWTH, GRASS_WEATHER_MULTIPLIER, MAP_SIZE, in_scala, in_scala_area, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
     WINTER_HUNGER_PER_TICK, BucoNero, DeathCause, ImpattoMeteora, MeteoraInVolo, OndataEpidemia,
     Terrain, Tornado, TrattoTornado, World,
 )
@@ -126,13 +126,13 @@ def catastrofe(world, tipo, regione):
     return {"messaggio": f"incendio ({regione}): {n} celle d'erba bruciate", "morti": []}
 
 
-LARGHEZZA_FIUME = 5
-RAGGIO_LAGO = 10
-SPOSTAMENTO_MASSIMO_FIUME = 8   # di quante celle il fiume può allontanarsi dal suo asse
+LARGHEZZA_FIUME = in_scala(5)
+RAGGIO_LAGO = in_scala(10)
+SPOSTAMENTO_MASSIMO_FIUME = in_scala(8)   # di quante celle il fiume può allontanarsi dal suo asse
 
 
-GUADO_OGNI = 25
-LARGHEZZA_GUADO = 3
+GUADO_OGNI = in_scala(25)
+LARGHEZZA_GUADO = in_scala(3)
 
 
 def _celle_fiume(world, regione):
@@ -195,7 +195,32 @@ def crea_acqua(world, forma, regione):
     annegati_prima = world.deaths[DeathCause.DROWNING]
     nuove = sum(world.set_water(x, y) for x, y in celle)
     annegati = world.deaths[DeathCause.DROWNING] - annegati_prima
-    return {"messaggio": f"{forma} ({regione}): {nuove} celle d'acqua, {annegati} conigli annegati"}
+    messaggio = f"{forma} ({regione}): {nuove} celle d'acqua, {annegati} conigli annegati"
+    if forma == "fiume":
+        erba = erba_sulla_riva(world, celle)
+        messaggio += f", {erba} celle d'erba sulla riva"
+    return {"messaggio": messaggio}
+
+
+ERBA_RIVA_NUOVA = 0.5   # un fiume nuovo nasce con metà dell'erba bassa della sua riva già alta
+
+
+def erba_sulla_riva(world, acqua):
+    """L'erba bassa entro RAGGIO_RIVA dalle celle d'acqua date torna alta con
+    probabilità ERBA_RIVA_NUOVA, subito: i conigli trovano cibo senza aspettare le albe."""
+    r, riva = RAGGIO_RIVA, set()
+    for x, y in acqua:
+        if world.in_bounds(x, y) and world.tiles[y][x] is Terrain.WATER:
+            riva.update((nx, ny) for nx in range(x - r, x + r + 1) for ny in range(y - r, y + r + 1))
+    n = 0
+    for x, y in sorted(riva):
+        if (world.in_bounds(x, y) and world.tiles[y][x] is Terrain.SHORT_GRASS
+                and (x, y) not in world.ombra and world.rng.random() < ERBA_RIVA_NUOVA):
+            world.tiles[y][x] = Terrain.TALL_GRASS
+            n += 1
+    if n:
+        world.terrain_version += 1
+    return n
 
 
 FAME_IN_LETARGO = 0.4   # in letargo un coniglio consuma il 40% del cibo
@@ -248,7 +273,7 @@ def ricrescita_concime(world):
     return n
 
 
-RAGGIO_TANA = 4   # una tana è un cerchio di raggio 4: 49 celle, un coniglio per cella
+RAGGIO_TANA = in_scala(4)   # una tana è un cerchio di raggio 4: 49 celle, un coniglio per cella
 
 
 @lru_cache(maxsize=16)
@@ -826,7 +851,7 @@ def valida_cella_portale(world, cella):
         raise ValueError("Scegli una cella percorribile senza portali.")
 
 
-RAGGIO_PORTALE = 5   # l'aiutante guarda un quadrato di 11 x 11 celle attorno a ogni varco
+RAGGIO_PORTALE = in_scala(5)   # l'aiutante guarda un quadrato di 11 x 11 celle attorno a ogni varco
 
 
 def _celle_portale(world, regione):
@@ -1269,8 +1294,11 @@ def ricrescita_del_giorno(world):
     return len(scelte) + ricrescita_riva(world) + ricrescita_concime(world) + sparsa
 
 
-RAGGIO_RIVA = 3        # celle di distanza dall'acqua (anche in diagonale)
-PROBABILITA_RIVA = 0.25  # probabilità di ricrescita all'alba con meteo normale e fattore di stagione 1
+RAGGIO_RIVA = in_scala(3)        # celle di distanza dall'acqua (anche in diagonale)
+# Sulla mappa da 64 la colonia è un quarto e moriva di fame dopo il primo picco:
+# riva e cerchi d'erba triplicati (registro, g13). Sulla mappa da 128 restano come prima.
+RINFORZO_ERBA = 3 if MAP_SIZE < 128 else 1
+PROBABILITA_RIVA = 0.25 * RINFORZO_ERBA  # ricrescita all'alba con meteo normale e fattore di stagione 1
 
 
 def celle_di_riva(world):
@@ -1296,11 +1324,19 @@ def prato_umido_attivo(world):
     """Il prato del laghetto iniziale conserva il bonus vicino ad acqua libera."""
     if not world.acqua_iniziale_alterata:
         return world.wet_tiles
-    return world.wet_tiles & _celle_vicine_all_acqua(world, raggio=5)
+    return world.wet_tiles & _celle_vicine_all_acqua(world, raggio=in_scala(5))
 
 
-CERCHI_ERBA = 5          # cerchi d'erba al giorno su tutta la mappa, nella sfida
-RAGGIO_CERCHIO_ERBA = 3  # 29 celle per cerchio
+RAGGIO_CERCHIO_ERBA = in_scala(3)  # 29 celle per cerchio sulla mappa da 128
+
+
+def _celle_cerchio(r):
+    return sum(dx * dx + dy * dy <= r * r for dx in range(-r, r + 1) for dy in range(-r, r + 1))
+
+
+# cerchi d'erba al giorno su tutta la mappa, nella sfida: 5 sulla mappa da 128;
+# su un'altra mappa tanti quanti danno la stessa quota di celle d'erba
+CERCHI_ERBA = in_scala_area(5) * _celle_cerchio(3) / _celle_cerchio(RAGGIO_CERCHIO_ERBA) * RINFORZO_ERBA
 
 
 def ricrescita_sparsa(world):
@@ -1332,7 +1368,7 @@ def ricrescita_sparsa(world):
     return n
 
 
-PROBABILITA_CAROTA = 0.3   # nella sfida: all'alba nasce una carota con probabilità 30% (circa una ogni 3 giorni)
+PROBABILITA_CAROTA = in_scala_area(0.3)   # nella sfida: all'alba nasce una carota con probabilità 30% (circa una ogni 3 giorni)
 PASSI_CAROTA = 5       # chi mangia una carota non consuma cibo per 5 passi
 
 

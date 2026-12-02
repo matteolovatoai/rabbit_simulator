@@ -1,4 +1,5 @@
 import logging
+import os
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -25,16 +26,34 @@ WANDER_TO_EMPTY = 0.8       # quando cambia direzione, l'80% delle volte va vers
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
 ILLNESS_RISK = 2
 OLD_AGE_DAY = 16
-MAP_SIZE = 128
+# Lato della mappa: 64 di default; GODMODE_MAPPA=128 torna alla mappa grande. Le regole sono tarate su 128: le lunghezze della
+# geografia si scalano con in_scala, le quantità legate all'area con in_scala_area.
+MAP_SIZE = int(os.environ.get("GODMODE_MAPPA", 64))
+SCALA = MAP_SIZE / 128
+
+
+def in_scala(n: float) -> int:
+    """Una lunghezza tarata sulla mappa da 128, portata al lato attuale (almeno 1)."""
+    return max(1, int(n * SCALA + 0.5))
+
+
+def in_scala_area(n: float) -> float:
+    """Una quantità legata all'area, tarata sulla mappa da 128."""
+    return n * SCALA ** 2
+
+
+DISPERSAL_REACH = in_scala(DISPERSAL_REACH)
+BURROW_SEARCH = in_scala(BURROW_SEARCH)
+CARROT_SEARCH = in_scala(CARROT_SEARCH)
 INITIAL_RABBITS = 5
-INITIAL_DISTANCE = 10
-STARTING_PASTURE_WIDTH = 42
-STARTING_PASTURE_HEIGHT = 18
-STARTING_PASTURE_TOP = 18
+INITIAL_DISTANCE = in_scala(10)
+STARTING_PASTURE_WIDTH = in_scala(42)
+STARTING_PASTURE_HEIGHT = in_scala(18)
+STARTING_PASTURE_TOP = in_scala(18)
 # Posizioni scelte una volta sola, indipendenti dal seme della partita.
-MOUNTAIN_ORIGINS = ((13, 43), (88, 36), (55, 87))
+MOUNTAIN_ORIGINS = tuple((in_scala(x), in_scala(y)) for x, y in ((13, 43), (88, 36), (55, 87)))
 # Sagoma dello sprite trasparente ridotta alla risoluzione delle celle.
-MOUNTAIN_MASK = (
+_MOUNTAIN_MASK_128 = (
     ".............##...............",
     "............####..............",
     "............#####.............",
@@ -60,8 +79,13 @@ MOUNTAIN_MASK = (
     ".##########################...",
     ".....###################......",
 )
+MOUNTAIN_MASK = tuple(
+    "".join(_MOUNTAIN_MASK_128[int(y / SCALA)][int(x / SCALA)]
+            for x in range(in_scala(len(_MOUNTAIN_MASK_128[0]))))
+    for y in range(in_scala(len(_MOUNTAIN_MASK_128)))
+)
 MOUNTAIN_SIZE = (len(MOUNTAIN_MASK[0]), len(MOUNTAIN_MASK))
-GRASS_REGROWTH = 5
+GRASS_REGROWTH = max(1, round(in_scala_area(5)))
 REGIONS = ("nord", "sud", "ovest", "est", "centro")
 GRASS_WEATHER_MULTIPLIER = {"normale": 1.0, "pioggia": 2.0, "siccita": 0.3, "inverno": 0.0, "caldo": 1.0}
 WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna normale
@@ -274,10 +298,10 @@ class World:
     def make_survival_map(self) -> list[tuple[int, int]]:
         self.tiles = [[Terrain.TALL_GRASS] * self.width for _ in range(self.height)]
 
-        barren_patches = (
+        barren_patches = tuple(tuple(in_scala(v) for v in patch) for patch in (
             (14, 18, 8, 5), (113, 24, 7, 9), (64, 42, 18, 2),
             (20, 91, 12, 6), (99, 99, 11, 6), (42, 112, 7, 4),
-        )
+        ))
         for cx, cy, rx, ry in barren_patches:
             for y in range(cy - ry, cy + ry + 1):
                 for x in range(cx - rx, cx + rx + 1):
@@ -287,13 +311,14 @@ class World:
         cx, cy = self.width // 2, self.height // 2
         wet_shore = set()
         acqua = set()
-        for y in range(cy - 12, cy + 13):
-            for x in range(cx - 17, cx + 18):
+        lago_x, lago_y, riva_x, riva_y = in_scala(12), in_scala(8), in_scala(17), in_scala(12)
+        for y in range(cy - riva_y, cy + riva_y + 1):
+            for x in range(cx - riva_x, cx + riva_x + 1):
                 dx, dy = x - cx, y - cy
-                if (dx / 12) ** 2 + (dy / 8) ** 2 <= 1:
+                if (dx / lago_x) ** 2 + (dy / lago_y) ** 2 <= 1:
                     self.tiles[y][x] = Terrain.WATER
                     acqua.add((x, y))
-                elif (dx / 17) ** 2 + (dy / 12) ** 2 <= 1:
+                elif (dx / riva_x) ** 2 + (dy / riva_y) ** 2 <= 1:
                     wet_shore.add((x, y))
         self.wet_tiles = frozenset(wet_shore)
         self.acqua_iniziale = frozenset(acqua)

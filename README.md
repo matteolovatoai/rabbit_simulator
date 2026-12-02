@@ -50,13 +50,13 @@ dell'equilibrio. Puoi anche fare domande o conversare. In questi casi Ollama
 risponde in linguaggio naturale.
 
 Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
-globale. Al livello 2 la soglia è di **4.096 celle** su una mappa da 128 × 128.
+globale. Al livello 2 la soglia è di **1.024 celle** su una mappa da 64 × 64 (un quarto della mappa).
 Per più azioni nella stessa richiesta, le celle sovrapposte contano una volta.
 Se cambia l'area di un piano esteso in attesa, il gioco aggiorna l'anteprima
 prima di eseguirlo. Usa `--livello 0`, `--livello 1` o `--livello 2` per saltare
 il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 
-- **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 42 × 18 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
+- **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 21 × 9 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni ed epidemie.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. L'epidemia si verifica ogni 20 giorni del calendario stagionale. La prima cade al giorno 8 della sfida, perché l'autunno è già iniziato quando prendi il controllo. Un giorno prima viene evidenziata la regione a rischio. Il giorno dell'epidemia, ogni coniglio che si trova lì ha il 50% di probabilità di morire.
 
 Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
@@ -116,7 +116,7 @@ Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
 
 - Il mondo parte al giorno 1, tick 0. Il calendario ha otto tick numerati da 0 a 7. Da 0 a 4 è giorno, da 5 a 7 è notte. Ogni aggiornamento porta il mondo al tick successivo.
 - Ogni coniglio conserva il proprio tick globale di nascita. Dal giorno di vita 16 aumenta il rischio di morte per vecchiaia e appare un teschio rosso.
-- La mappa è una matrice 128 × 128 di terreni. Le coordinate partono dall'angolo in alto a sinistra. I cinque conigli iniziali sono in una lista e partono a distanza di Manhattan di almeno 10 tile tra ogni coppia.
+- La mappa è una matrice 64 × 64 di terreni, con celle grandi il doppio sullo schermo (14 px). Con la variabile d'ambiente `GODMODE_MAPPA=128` si torna alla mappa da 128 × 128 su cui sono state tarate le regole: sulla mappa da 64 le lunghezze della geografia sono a metà, le quantità legate all'area a un quarto, e riva e cerchi d'erba sono triplicati perché la colonia, più piccola, non muoia di fame (registro, g13). Le coordinate partono dall'angolo in alto a sinistra. I cinque conigli iniziali sono in una lista e partono a distanza di Manhattan di almeno 5 tile tra ogni coppia.
 - Di giorno i conigli cercano l'erba alta raggiungibile più vicina. Chi è bloccato riprova una volta. Durante la notte i conigli dormono e continuano a consumare le riserve di cibo.
 - La cella del cucciolo è scelta a caso tra le celle ortogonali adiacenti e libere. Una nascita costa 40 punti di cibo al genitore e il cucciolo agisce dal tick successivo.
 - Quando un coniglio mangia, la cella passa da erba alta a erba bassa e può ricrescere all'alba. La simulazione si ferma all'estinzione.
@@ -135,10 +135,10 @@ Su Windows usa `\.venv\Scripts\python.exe` con gli stessi argomenti. Per usare
 un altro modello già installato, aggiungi `--modello-locale NOME`.
 
 Scrivi nel campo **Comando divino** e premi **Invio**. Puoi indicare una regione,
-una tile, un rettangolo o tutta la mappa con qualsiasi tool. In `(115, 75)`,
-115 è la colonna e 75 la riga. La cella `(0, 0)` è in alto a sinistra ed entrambe
-le coordinate vanno da 0 a 127. Per esempio, «Ghiaccia l'acqua da tile `(20, 30)`
-a tile `(35, 44)`» seleziona il rettangolo con entrambi gli angoli inclusi.
+una tile, un rettangolo o tutta la mappa con qualsiasi tool. In `(57, 37)`,
+57 è la colonna e 37 la riga. La cella `(0, 0)` è in alto a sinistra ed entrambe
+le coordinate vanno da 0 a 63. Per esempio, «Ghiaccia l'acqua da tile `(26, 28)`
+a tile `(37, 36)`» seleziona il rettangolo con entrambi gli angoli inclusi.
 
 | Evento | Esempio di comando |
 | --- | --- |

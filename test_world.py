@@ -1,5 +1,12 @@
 import json
+import os
+import subprocess
+import sys
 import unittest
+
+# I test del motore usano coordinate scritte per la mappa da 128: le regole sono le stesse
+# a ogni lato. La mappa del gioco (64) ha i suoi test in MappaPiccolaTests, in un processo a parte.
+os.environ["GODMODE_MAPPA"] = "128"
 from io import BytesIO
 from itertools import combinations
 from unittest.mock import patch
@@ -1890,6 +1897,45 @@ class NuoviEventiTests(unittest.TestCase):
         self.assertEqual(len({c.position for c in world.rabbits}), len(world.rabbits))
         rifiuto = esegui(world, {"tool": "portale", "args": {"da": "nord", "a": "nord"}}, STRUMENTI_AIUTANTE)
         self.assertFalse(rifiuto["eseguita"])
+
+
+PROVA_MAPPA_64 = """
+import json
+import aiutante, azioni, world as W
+from azioni import esegui
+from strumenti import STRUMENTI_AIUTANTE
+out = {"lato": W.MAP_SIZE, "montagne": W.MOUNTAIN_SIZE, "rinforzo": azioni.RINFORZO_ERBA,
+       "riva": azioni.PROBABILITA_RIVA}
+w = W.World(1, survival=True)
+out["dentro"] = all(x + W.MOUNTAIN_SIZE[0] <= W.MAP_SIZE and y + W.MOUNTAIN_SIZE[1] <= W.MAP_SIZE
+                    for x, y in W.MOUNTAIN_ORIGINS)
+out["partenza"] = all(w.tiles[r.y][r.x] is W.Terrain.SHORT_GRASS for r in w.rabbits)
+out["acqua"] = sum(t is W.Terrain.WATER for riga in w.tiles for t in riga)
+while w.tick < 30 * W.TICKS_PER_DAY and w.rabbits:
+    if aiutante.e_il_turno(w) or w.tick == 0:
+        for c in aiutante.regole(w):
+            esegui(w, c, STRUMENTI_AIUTANTE)
+    w.step()
+out["vivi_g30"] = len(w.rabbits)
+print(json.dumps(out))
+"""
+
+
+class MappaPiccolaTests(unittest.TestCase):
+    """La mappa del gioco, 64 x 64, in un processo con GODMODE_MAPPA=64."""
+
+    def test_la_mappa_da_64_si_costruisce_e_la_colonia_vive(self):
+        ambiente = dict(os.environ, GODMODE_MAPPA="64")
+        uscita = subprocess.run([sys.executable, "-c", PROVA_MAPPA_64], env=ambiente, capture_output=True,
+                                text=True, check=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        out = json.loads(uscita.stdout.strip().splitlines()[-1])
+        self.assertEqual(out["lato"], 64)
+        self.assertEqual(out["montagne"], [15, 12])          # la sagoma da 30 x 24 a metà
+        self.assertTrue(out["dentro"])                       # le montagne stanno nella mappa
+        self.assertTrue(out["partenza"])                     # i conigli partono nella radura
+        self.assertEqual(out["acqua"], 73)                   # il laghetto è un quarto (297 a 128)
+        self.assertEqual((out["rinforzo"], out["riva"]), (3, 0.75))
+        self.assertGreater(out["vivi_g30"], 0)               # con l'aiutante a regole la colonia c'è ancora
 
 
 if __name__ == "__main__":

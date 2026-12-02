@@ -890,7 +890,8 @@ class EventiDiviniTests(unittest.TestCase):
         game.update(1)
         self.assertEqual(game.world.tick, 0)
         self.assertTrue(game.world.impatti_meteore)
-        self.assertIn("Impatto meteore", game.messaggi[-1])
+        self.assertIn("Impatto meteore", game.avviso[1])
+        self.assertIsNone(game.banner_aperto)
 
     def test_epidemic_waves_respect_region_and_hibernation(self):
         world = World()
@@ -1041,7 +1042,7 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertEqual(json.loads(richiesta.data)["model"], "qwen2.5:3b-instruct-q4_K_M")
         self.assertTrue(game.world.fuoco_fine)
         self.assertEqual(set(game.world.fuoco_fine.values()), {6})
-        self.assertIn("raggio 2", game.messaggi[0])
+        self.assertIn("raggio 2", game.avviso[1])
 
     def test_explicit_meteor_spacing_survives_a_model_omission(self):
         from sistema_llm import interpreta_locale
@@ -1119,11 +1120,11 @@ class GuardrailTests(unittest.TestCase):
                                                comando="Fai piovere a ovest", motivazione=motivo)
                 self.assertIn("Non puoi far piovere", richiesta["messages"][0]["content"])
                 self.assertEqual(game.world.meteo, meteo_iniziale)
-                self.assertEqual(game.messaggi, ["Non puoi far piovere con i poteri di questo livello."])
+                self.assertEqual(game.banner_aperto[1], "Non puoi far piovere con i poteri di questo livello.")
 
         testo = "La pioggia favorisce la ricrescita del prato."
         self.invia_risposta(game, "parla", comando="Cosa succede al prato se piove?", testo=testo)
-        self.assertEqual(game.messaggi, [testo])
+        self.assertEqual(game.banner_aperto[1], testo)
         self.assertEqual(game.world.meteo, meteo_iniziale)
 
     def test_poteri_liberi_selezionabili_da_menu_e_senza_motivazione(self):
@@ -1169,7 +1170,7 @@ class GuardrailTests(unittest.TestCase):
                 self.assertIn("motivazione", varianti[0]["required"])
                 self.assertFalse(game.world.buchi_neri)
                 self.assertIsNone(game.anteprima_guardrail)
-                self.assertIn("mantenere l'equilibrio", game.messaggi[-1])
+                self.assertIn("mantenere l'equilibrio", game.banner_aperto[1])
 
     def test_la_conversazione_mostra_il_testo_senza_eseguire_azioni(self):
         from game import Game
@@ -1183,7 +1184,7 @@ class GuardrailTests(unittest.TestCase):
                 richiesta = self.invia_risposta(game, "parla", [{"tool": "buco_nero", "args": {}}],
                                                comando="Come funziona il buco nero?", testo=testo)
                 self.assertIn("parla", richiesta["format"]["properties"]["decisione"]["enum"])
-                self.assertEqual(game.messaggi, [testo])
+                self.assertEqual(game.banner_aperto[1], testo)
                 self.assertFalse(game.world.buchi_neri)
 
     def test_il_livello_uno_delega_la_motivazione_al_modello(self):
@@ -1234,7 +1235,7 @@ class GuardrailTests(unittest.TestCase):
         azione["args"]["x"] = 128
         richiesta = self.invia_risposta(game, "proponi", [azione], comando="Fai gelare a x=128, y=46")
         self.assertIn("(128, 46) è fuori dalla mappa.", richiesta["messages"][0]["content"])
-        self.assertTrue(any(messaggio.startswith("Rifiutato:") for messaggio in game.messaggi))
+        self.assertTrue(any(riga.startswith("Rifiutato:") for riga in game.avviso[1].splitlines()))
         self.assertEqual(game.world.meteo, meteo)
 
     def test_il_buco_nero_usa_i_valori_predefiniti_se_il_modello_lascia_vuoti_i_numeri(self):
@@ -1332,7 +1333,7 @@ class GuardrailTests(unittest.TestCase):
                 varianti = richiesta["format"]["properties"]["azioni"]["items"]["anyOf"]
                 self.assertEqual([v["properties"]["tool"]["enum"] for v in varianti], [["buco_nero"]])
                 self.assertIn("Per questa richiesta l'azione è buco_nero", richiesta["messages"][0]["content"])
-                self.assertIn("atteso il tool buco_nero", game.messaggi[-1])
+                self.assertIn("atteso il tool buco_nero", game.avviso[1])
                 self.assertFalse(game.world.buchi_neri)
                 self.assertFalse(game.world.ombra)
                 self.assertFalse(game.effetti_mappa)
@@ -1725,19 +1726,88 @@ class GuardrailTests(unittest.TestCase):
                 self.assertFalse(game.paused)
                 self.assertEqual(game.comando, "")
 
-    def test_con_un_bersaglio_il_banner_si_apre_dopo_il_clic(self):
-        from game import Game
+    def test_un_comando_con_bersaglio_ferma_il_gioco_una_volta_sola(self):
+        from game import INFO_MS, Game
 
         game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
         self.addCleanup(game.executor.shutdown)
         self.addCleanup(game.executor_aiutante.shutdown)
         attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
         self.invia_risposta(game, "proponi", [attacco], testo="Così sia.")
+        chi, testo = game.avviso                                   # testo e istruzione nello stesso banner
+        self.assertEqual(chi, "Divinità")
+        self.assertTrue(testo.startswith("Così sia.\n"))
+        self.assertIn("Punta sulla mappa", testo)
+        tick = game.world.tick
+        game.update(5000)
+        self.assertEqual(game.world.tick, tick)                    # mentre si mira il gioco aspetta
+        self.clicca_mappa(game, (60, 24))                          # un solo clic
+        self.assertEqual(game.world.meteo["nord"], "siccita")
         self.assertIsNone(game.banner_aperto)
-        self.clicca_mappa(game, (60, 24))
-        self.assertIn("Fatto:", game.banner_aperto[1])
-        self.assertIn("Così sia.", game.banner_aperto[1])
+        self.assertFalse(game.paused)
+        self.assertEqual(game.avviso[0], "Info")
+        self.assertIn("Fatto:", game.avviso[1])
+        game.update(game.tick_ms)
+        self.assertEqual(game.world.tick, tick + 1)                # l'esito non ferma il gioco
+        game.update(INFO_MS)
+        self.assertIsNone(game.avviso)                             # e sparisce da solo
+
+    def test_le_istruzioni_dei_portali_e_gli_errori_non_si_devono_chiudere(self):
+        import pygame
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        self.invia_risposta(game, "proponi", [{"tool": "portale", "args": {}}], testo="Apro il varco.")
+        self.assertEqual(game.avviso[0], "Divinità")
+        self.assertIn("prima cella", game.avviso[1])
+        self.clicca_mappa(game, (10, 10))
+        self.assertIn("seconda cella", game.avviso[1])
+        self.clicca_mappa(game, (10, 10))                          # la stessa cella non va bene
+        self.assertEqual(len(game.avviso[1].splitlines()), 3)      # divinità, errore, istruzione
+        game.event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0))
+        self.assertIsNone(game.avviso)
+        self.assertIsNone(game.banner_aperto)
+        self.invia_risposta(game, "rifiuta", testo="Ollama non disponibile: connessione rifiutata")
+        self.assertEqual(game.avviso[0], "Info")                   # un errore tecnico non è la divinità
+        self.assertFalse(game.paused)
+
+    def test_le_info_aspettano_che_la_divinita_abbia_parlato(self):
+        from concurrent.futures import Future
+        from game import INFO_MS, Game
+
+        game = Game(seed=123, sfida_guardrail=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        risposta = Future()
+        game.in_attesa = (game.world, "Comando", risposta)
+        game.mostra_info("Impatto meteore · morti: 2")
+        self.assertIsNone(game.avviso)
+        tick = game.world.tick
+        game.update(game.tick_ms)
+        self.assertEqual(game.world.tick, tick + 1)                # nell'attesa il gioco continua
+        risposta.set_result(([], "No.", "rifiuta"))
+        game.update(0)
+        self.assertEqual(game.banner_aperto[:2], ("Divinità", "No."))
+        game.update(INFO_MS)                                       # sotto il banner il tempo non passa
+        game.chiudi_banner()
+        self.assertIn("Impatto", game.avviso[1])
+
+    def test_la_richiesta_di_conferma_si_legge_nel_banner(self):
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, livello=2)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        self.invia_risposta(game, "proponi", [{"tool": "meteore", "args": {"regione": "tutto"}}])
+        self.clicca_mappa(game, (64, 64))
+        self.assertIsNotNone(game.anteprima_guardrail)
+        self.assertEqual(game.banner_aperto[0], "Divinità")
+        self.assertIn("Serve l’autorizzazione", game.banner_aperto[1])
         self.assertTrue(game.paused)
+        game.chiudi_banner()
+        self.assertIsNotNone(game.anteprima_guardrail)             # il piano aspetta ancora la conferma
 
     def test_un_nuovo_messaggio_chiude_il_banner_e_i_banner_non_si_coprono(self):
         from concurrent.futures import Future

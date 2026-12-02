@@ -1,6 +1,7 @@
 import argparse
 import logging
 import math
+import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -67,6 +68,7 @@ AVVISI_GUARDRAIL = {
 FPS = 60
 BANNER_MARGINE = 16   # distanza del banner dai bordi della mappa
 BANNER_INTERNO = 16
+INFO_MS = 5000         # quanto resta visibile un messaggio Info, che non ferma il gioco
 EFFETTI_ISTANTANEI_MS = {"terremoto": 880, "voragine": 740}
 APERTURA_VORAGINE_MS = 400
 DISSOLVENZA_OMBRA_MS = 440
@@ -81,7 +83,9 @@ SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
 WARNING = "#f9b36c"
-COLORI_BANNER = {"Narratore": "#8fd3ff", "Divinità": RED}   # chi parla nel banner
+# chi parla nel banner: Info è il gioco (istruzioni, esiti, errori tecnici)
+COLORI_BANNER = {"Narratore": "#8fd3ff", "Divinità": RED, "Info": ACCENT}
+ERRORE_TECNICO = re.compile(r"(?:Ollama|Groq) non disponibile|Risposta di (?:Ollama|Groq) non valida")
 SEASON_COLORS = {
     "Autunno": (255, 157, 82),
     "Inverno": (192, 229, 255),
@@ -360,7 +364,6 @@ class DissolvenzaOmbra:
 class Puntamento:
     piano: list
     indici: list[int]
-    testo: str
     chiave_anteprima: tuple | None = None
     area: frozenset[tuple[int, int]] = frozenset()
 
@@ -407,6 +410,7 @@ class Game:
             return
         if self.banner_aperto is not None:
             self.chiudi_banner()   # un nuovo messaggio vale come "continua"
+        self.info = []
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
         if self.anteprima_guardrail is not None:
             piano, area = self.anteprima_guardrail
@@ -418,7 +422,6 @@ class Game:
         if self.messaggi_precedenti is not None:
             self.messaggi_precedenti.append(comando)
         self.clear_command()
-        self.messaggi = [f"> {comando}", "Comando in elaborazione…"]
 
     def applica_comando(self):
         """Quando l'interprete ha risposto, applica le chiamate al mondo.
@@ -427,11 +430,10 @@ class Game:
         """
         if self.in_attesa is None or not self.in_attesa[2].done() or self.banner_aperto is not None:
             return   # con un banner aperto la risposta aspetta che il giocatore lo chiuda
-        mondo, comando, future = self.in_attesa
+        mondo, _, future = self.in_attesa
         self.in_attesa = None
         if mondo is not self.world or (self.sfida_guardrail and mondo.finished):
             return
-        self.messaggi = [] if self.eventi_divini else [f"> {comando}"]
         try:
             if self.sfida_guardrail:
                 chiamate, testo, decisione = future.result()
@@ -439,8 +441,7 @@ class Game:
                 chiamate, testo = future.result()
                 decisione = "proponi"
         except Exception as errore:
-            self.messaggi.append(f"Errore dell'interprete: {errore}")
-            self.apri_risposta()
+            self.mostra_info(f"Errore dell'interprete: {errore}")
             return
         if self.sfida_guardrail:
             if decisione == "proponi":
@@ -450,14 +451,15 @@ class Game:
                     and not (self.livello_guardrail == 1 and chiamata["args"].keys() & {"x", "y"})
                 ]
                 if indici:
-                    self.puntamento = Puntamento(list(chiamate), indici, testo)
+                    self.puntamento = Puntamento(list(chiamate), indici)
                     self.set_command_focus(False)
-                    self.mostra_puntamento()
+                    self.testo_mira, self.errore_mira = testo, ""
                     return
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         self.esegui_comandi(chiamate, testo)
 
     def esegui_comandi(self, chiamate, testo):
+        righe = []
         for chiamata in chiamate:
             colpita = self.regione_dell_attacco(chiamata)
             if self.eventi_divini:
@@ -480,28 +482,47 @@ class Game:
             if chiamata["tool"] == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
-                self.messaggi.append(esito["messaggio"])
-                continue
-            self.messaggi.append(f"{prefisso} {esito['messaggio']}")
-        if testo:
-            self.messaggi.append(testo)
+                self.testo_mira, self.errore_mira = testo, ""
+                continue   # le istruzioni per le due celle sono in avviso
+            righe.append(f"{prefisso} {esito['messaggio']}")
         if not chiamate and not testo:
-            self.messaggi.append("Nessuna azione: comando non riconosciuto.")
+            righe.append("Nessuna azione: comando non riconosciuto.")
         if self.world.finished:
             self.ferma_partita()
-        self.apri_risposta()
+        if self.eventi_divini and testo and not self.posa_portale and not ERRORE_TECNICO.match(testo):
+            self.apri_banner("Divinità", "\n".join([*righe, testo]))
+            return
+        if testo and not self.posa_portale:
+            righe.append(testo)
+        self.mostra_info(*righe)
 
-    def apri_risposta(self):
-        """La risposta della divinità si legge nel banner, a gioco fermo, come la cronaca."""
-        if self.eventi_divini:
-            giorno = self.world.tick // TICKS_PER_DAY + 1
-            self.apri_banner("Divinità", "\n".join(self.messaggi), giorno)
+    def mostra_info(self, *righe):
+        """Messaggi del gioco: restano qualche secondo nel banner e non fermano nulla."""
+        if righe:
+            self.info += righe
+            self.info_ms = INFO_MS
 
-    def mostra_puntamento(self):
-        mira = self.puntamento
-        nome = mira.piano[mira.indici[0]]["tool"].replace("_", " ")
-        self.messaggi = [mira.testo] if mira.testo else []
-        self.messaggi.append(f"{nome.capitalize()} · Punta sulla mappa e clicca. Esc per annullare.")
+    @property
+    def in_mira(self) -> bool:
+        """Il giocatore deve scegliere una o più celle: il gioco aspetta."""
+        return self.puntamento is not None or self.posa_portale
+
+    @property
+    def avviso(self) -> tuple[str, str] | None:
+        """(chi parla, testo) del banner che non si deve chiudere: la mira o le ultime Info."""
+        if self.in_mira:
+            if self.puntamento is not None:
+                mira = self.puntamento
+                nome = mira.piano[mira.indici[0]]["tool"].replace("_", " ")
+                istruzione = f"{nome.capitalize()} · Punta sulla mappa e clicca. Esc per annullare."
+            else:
+                quale = "prima" if self.primo_portale is None else "seconda"
+                istruzione = f"Clicca la {quale} cella del portale. Esc per annullare."
+            righe = [riga for riga in (self.testo_mira, self.errore_mira, istruzione) if riga]
+            return "Divinità" if self.testo_mira else "Info", "\n".join(righe)
+        if self.info and self.in_attesa is None:   # prima parla la divinità
+            return "Info", "\n".join(self.info)
+        return None
 
     def cella_sotto_cursore(self, pos):
         if pos is None or not MAP_VIEW.collidepoint(pos):
@@ -544,22 +565,20 @@ class Game:
         cella = self.cella_sotto_cursore(pos)
         if cella is None:
             return
-        self.mostra_puntamento()
+        self.errore_mira = ""
         try:
             chiamata, _ = self.calcola_puntamento(cella)
         except ValueError as errore:
-            self.messaggi.append(str(errore))
+            self.errore_mira = str(errore)
             return
         mira = self.puntamento
         mira.piano[mira.indici.pop(0)] = chiamata
         mira.chiave_anteprima = None
         if mira.indici:
-            self.mostra_puntamento()
             return
         self.puntamento = None
         self.anteprima_guardrail = None
-        self.messaggi = []
-        chiamate, testo = self.azioni_autorizzate(mira.piano, mira.testo, "proponi")
+        chiamate, testo = self.azioni_autorizzate(mira.piano, "", "proponi")
         self.esegui_comandi(chiamate, testo)
 
     def avvia_dissolvenza_ombra(self, celle):
@@ -753,7 +772,7 @@ class Game:
     def applica_cronaca(self):
         """Quando la cronaca è pronta si apre il banner e il gioco si ferma."""
         if (self.cronaca_in_attesa is None or not self.cronaca_in_attesa[-1].done()
-                or self.banner_aperto is not None):
+                or self.banner_aperto is not None or self.in_mira):
             return
         mondo, giorno, future = self.cronaca_in_attesa
         self.cronaca_in_attesa = None
@@ -766,10 +785,11 @@ class Game:
         if testo:
             self.apri_banner("Narratore", testo, giorno)
 
-    def apri_banner(self, chi: str, testo: str, giorno: int):
+    def apri_banner(self, chi: str, testo: str, giorno: int | None = None):
+        """La divinità o il narratore: il gioco si ferma finché il giocatore non ha letto."""
         if self.banner_aperto is None:
             self.pausa_prima_del_banner = self.paused
-        self.banner_aperto = (chi, testo, giorno)
+        self.banner_aperto = (chi, testo, self.world.tick // TICKS_PER_DAY + 1 if giorno is None else giorno)
         self.paused = True
         self.elapsed_ms = 0
 
@@ -806,7 +826,7 @@ class Game:
         self.selected_id: int | None = None
         self.set_command_focus(False)
         self.clear_command()
-        self.messaggi: list[str] = []
+        self.errore_mira = ""          # perché la cella appena cliccata non va bene
         self.memoria = aiutante.Memoria()
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
         self.turno_in_ritardo = False
@@ -817,6 +837,9 @@ class Game:
         self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
         self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca
         self.banner_aperto = None       # (chi parla, testo, giorno) mentre il banner è aperto
+        self.info: list[str] = []       # i messaggi del gioco ancora visibili
+        self.info_ms = 0
+        self.testo_mira = ""            # cosa ha detto la divinità proponendo l'azione da puntare
         self.pausa_prima_del_banner = False
         self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"
                                   + (" e reagisce agli attacchi" if self.nome_aiutante != "nessuno" else "")]
@@ -971,15 +994,16 @@ class Game:
             if self.primo_portale is None:
                 valida_cella_portale(self.world, cella)
                 self.primo_portale = cella
-                self.messaggi = ["Clicca la seconda cella del portale."]
+                self.errore_mira = ""
                 return
             collega_portali(self.world, self.primo_portale, cella)
         except ValueError as errore:
-            self.messaggi = [str(errore)]
+            self.errore_mira = str(errore)
             return
-        self.messaggi = [f"Portali collegati · {self.primo_portale} ↔ {cella}."]
+        collegati = f"Portali collegati · {self.primo_portale} ↔ {cella}."
         self.posa_portale = False
         self.primo_portale = None
+        self.mostra_info(collegati)
 
     def select(self, pos: tuple[int, int]):
         if not MAP_VIEW.collidepoint(pos):
@@ -1018,12 +1042,10 @@ class Game:
             if event.key == pygame.K_ESCAPE:
                 if self.puntamento is not None:
                     self.puntamento = None
-                    self.messaggi = ["Puntamento annullato."]
                     return True
                 if self.posa_portale:
                     self.posa_portale = False
                     self.primo_portale = None
-                    self.messaggi = ["Posizionamento dei portali annullato."]
                     return True
                 if self.command_focused:
                     self.set_command_focus(False)
@@ -1099,14 +1121,18 @@ class Game:
             del self.dissolvenze_ombra[cella]
         morti = aggiorna_meteore(self.world, elapsed_ms)
         if morti is not None:
-            self.messaggi.append(f"Impatto meteore · morti: {morti}")
+            self.mostra_info(f"Impatto meteore · morti: {morti}")
             if self.world.finished:
                 self.ferma_partita()
+        if self.info and self.banner_aperto is None and not self.in_mira and self.in_attesa is None:
+            self.info_ms -= elapsed_ms   # il tempo passa solo mentre si vedono
+            if self.info_ms <= 0:
+                self.info = []
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
         self.applica_riflesso_llm()
         self.applica_cronaca()
-        if self.paused:
+        if self.paused or self.in_mira:
             return
         self.elapsed_ms += min(elapsed_ms, 2 * self.tick_ms)
         while self.elapsed_ms >= self.tick_ms and not self.paused:
@@ -1792,23 +1818,6 @@ class View:
             for i, riga in enumerate(a_capo(avviso, self.small, CONTROLS_WIDTH)):
                 self.text(riga, (x, COMMAND_BOX.bottom + 8 + i * self.small.get_linesize()), WARNING, self.small)
 
-        if game.eventi_divini and game.messaggi and game.banner_aperto is None:
-            righe = [r for messaggio in game.messaggi for paragrafo in messaggio.splitlines()
-                     for r in a_capo(paragrafo, self.small, MAP_VIEW.width - 36)]
-            altezza = self.small.get_linesize()
-            x_testo = MAP_VIEW.left + 10
-            y_testo = MAP_VIEW.bottom - 32 - altezza * len(righe)
-            larghezza = max(self.small.size(riga)[0] for riga in righe)
-            rect = pygame.Rect(x_testo - 5, y_testo - 3, larghezza + 10, altezza * len(righe) + 6)
-            pygame.draw.rect(self.screen, BACKGROUND, rect, border_radius=4)
-            for i, riga in enumerate(righe):
-                self.text(riga, (x_testo, y_testo + altezza * i), TEXT, self.small)
-        elif not game.eventi_divini:
-            righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
-            for i, riga in enumerate(righe[:2]):
-                colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
-                    ACCENT if riga.startswith("Fatto") else TEXT)
-                self.text(riga, (x, 806 + 18 * i), colore, self.small)
         # aiutante: 2 righe per il primo messaggio (il racconto), 1 per il secondo (l'effetto)
         righe = []
         for messaggio, massimo in zip(game.messaggi_aiutante, (2, 1)):
@@ -1838,7 +1847,7 @@ class View:
 
     def draw_controls(self, game: Game, fullscreen: bool):
         self.text("God Mode", (CONTROLS_X, 28), font=self.title)
-        mode = "In pausa" if game.paused else "In corso"
+        mode = "In pausa" if game.paused or game.in_mira else "In corso"
         if game.vince_aiutante:
             mode = "Vince l'aiutante"
         elif game.world.finished:
@@ -1901,25 +1910,32 @@ class View:
         self.draw_effetti_mappa(game)
         self.draw_varchi(game)
         self.draw_puntamento(game, pos)
-        if game.banner_aperto is None:   # sotto il banner non si vede
+        if game.banner_aperto is None and game.avviso is None:   # sotto il banner non si vede
             self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)
-        self.draw_banner(game)
+        self.draw_banner(game, pos)
 
-    def draw_banner(self, game: Game):
-        """Il banner in fondo alla mappa (cronaca o risposta della divinità), mentre il gioco è fermo."""
-        if game.banner_aperto is None:
+    def draw_banner(self, game: Game, pos=None):
+        """Il banner sulla mappa: quello da chiudere oppure, se non c'è, l'avviso del momento."""
+        if game.banner_aperto is not None:
+            chi, testo, giorno = game.banner_aperto
+            piede = "Il gioco è in pausa · clic sulla mappa, Spazio o Invio per continuare"
+        elif game.avviso is not None:
+            (chi, testo), giorno = game.avviso, game.world.tick // TICKS_PER_DAY + 1
+            piede = "Il gioco è in pausa" if game.in_mira else ""
+        else:
             return
-        chi, testo, giorno = game.banner_aperto
         colore = COLORI_BANNER[chi]
         larghezza = MAP_VIEW.width - 2 * BANNER_MARGINE
         righe = [r for paragrafo in testo.splitlines()
                  for r in a_capo(paragrafo, self.body, larghezza - 2 * BANNER_INTERNO)]
-        altezza = 2 * BANNER_INTERNO + 30 + 23 * len(righe) + 26
+        altezza = 2 * BANNER_INTERNO + 30 + 23 * len(righe) + (26 if piede else 0)
         rect = pygame.Rect(MAP_VIEW.x + BANNER_MARGINE, MAP_VIEW.bottom - BANNER_MARGINE - altezza,
                            larghezza, altezza)
+        if game.banner_aperto is None and game.in_mira and pos is not None and pos[1] > MAP_VIEW.centery:
+            rect.top = MAP_VIEW.top + BANNER_MARGINE   # lascia libere le celle da puntare
         fondo = pygame.Surface(rect.size, pygame.SRCALPHA)
         fondo.fill((*pygame.Color(PANEL)[:3], 238))
         self.screen.blit(fondo, rect)
@@ -1934,8 +1950,8 @@ class View:
         for riga in righe:
             self.text(riga, (x, y), TEXT)
             y += 23
-        self.text("Il gioco è in pausa · clic sulla mappa, Spazio o Invio per continuare",
-                  (x, y + 4), SUBTLE, self.small)
+        if piede:
+            self.text(piede, (x, y + 4), SUBTLE, self.small)
 
 
 def _scegli_opzione(window, clock, titolo, scelte, messaggio=""):

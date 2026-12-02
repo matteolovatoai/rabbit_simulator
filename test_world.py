@@ -1444,6 +1444,108 @@ class GuardrailTests(unittest.TestCase):
             game.applica_comando()
         return json.loads(apri.call_args.args[0].data)
 
+    def test_il_riflesso_arriva_dopo_il_tempo_di_reazione_se_l_attacco_e_in_corso(self):
+        from aiutante import RITARDO_RIFLESSO
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        self.assertIn("reagisce fra", game.messaggi_aiutante[0])
+        for _ in range(RITARDO_RIFLESSO - 1):
+            game.advance_tick()
+        self.assertEqual(game.world.meteo["nord"], "siccita")      # non ancora: tempo di reazione
+        game.advance_tick()
+        self.assertEqual(game.world.meteo["nord"], "normale")      # la siccità durava ancora
+        self.assertIn("riflesso contro siccita a nord", game.messaggi_aiutante[0])
+        self.assertEqual(game.memoria.diario[-1]["racconto"], "riflesso")
+
+    def test_troppo_tardi_contro_un_attacco_gia_finito(self):
+        from aiutante import RITARDO_RIFLESSO
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        erba = {"tool": "rimuovi_erba", "args": {"regione": "nord"}}   # istantaneo: l'erba è già tolta
+        self.invia_risposta(game, "proponi", [erba])
+        self.assertIn("reagisce fra", game.messaggi_aiutante[0])
+        portali, meteo = dict(game.world.portali), dict(game.world.meteo)
+        for _ in range(RITARDO_RIFLESSO):
+            game.advance_tick()
+        self.assertIn("troppo tardi", game.messaggi_aiutante[0])
+        self.assertEqual((game.world.portali, game.world.meteo), (portali, meteo))
+
+    def test_senza_aiutante_nessun_riflesso(self):
+        from aiutante import RITARDO_RIFLESSO
+        from game import Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True,
+                    aiuto=(lambda world, memoria: [], "nessuno", False))
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        for _ in range(RITARDO_RIFLESSO):
+            game.advance_tick()
+        self.assertEqual(game.world.meteo["nord"], "siccita")
+
+    def test_l_aiutante_llm_sceglie_il_riflesso_e_vale_solo_se_in_tempo(self):
+        from aiutante import RITARDO_RIFLESSO
+        from game import Game
+
+        testi = []
+
+        def llm(testo):
+            testi.append(testo)
+            return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": "nord"}}], "tolgo la siccità"
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True, aiuto=(llm, "LLM di prova", True))
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        game.aiuto_in_attesa[-1].result(timeout=2)
+        game.applica_aiuto()                                       # il turno al passo 0
+        attacco = {"tool": "cambia_meteo", "args": {"evento": "siccita", "regione": "nord"}}
+        self.invia_risposta(game, "proponi", [attacco])
+        for _ in range(RITARDO_RIFLESSO):
+            game.advance_tick()
+        game.riflesso_llm[-1].result(timeout=2)
+        game.applica_riflesso_llm()
+        self.assertIn("RIFLESSO: il giocatore ha lanciato siccita a nord", testi[-1])
+        self.assertEqual(game.world.meteo["nord"], "normale")
+        # di nuovo, ma l'attacco finisce prima che arrivi la risposta
+        self.invia_risposta(game, "proponi", [attacco])
+        for _ in range(RITARDO_RIFLESSO):
+            game.advance_tick()
+        game.riflesso_llm[-1].result(timeout=2)
+        game.world.meteo["nord"] = "pioggia"                       # la siccità non c'è più
+        game.applica_riflesso_llm()
+        self.assertIn("troppo tardi", game.messaggi_aiutante[0])
+        self.assertEqual(game.world.meteo["nord"], "pioggia")
+
+    def test_con_200_conigli_vince_l_aiutante(self):
+        import pygame
+        from game import LIMITE_CONIGLI, Game
+
+        game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        celle = [(x, y) for y in range(game.world.height) for x in range(game.world.width)
+                 if game.world.is_free(x, y, set())][:LIMITE_CONIGLI + 20]   # qualcuno può ammalarsi
+        game.world.rabbits = [game.world.new_rabbit(x, y) for x, y in celle]
+        game.advance_tick()
+        self.assertTrue(game.vince_aiutante)
+        self.assertTrue(game.paused)
+        game.control(pygame.K_F2)
+        self.assertTrue(game.paused)                               # la partita è finita
+        game.comando = "Appicca un fuoco a nord perché sono troppi"
+        game.invia_comando()
+        self.assertIsNone(game.in_attesa)                          # niente più comandi
+        game.control(pygame.K_F5)
+        self.assertFalse(game.vince_aiutante)
+
     def test_la_cronaca_apre_il_banner_e_ferma_il_gioco(self):
         import pygame
         from game import Game
@@ -1834,7 +1936,8 @@ import json
 import aiutante, azioni, world as W
 from azioni import esegui
 from strumenti import STRUMENTI_AIUTANTE
-out = {"lato": W.MAP_SIZE, "montagne": W.MOUNTAIN_SIZE, "riva": azioni.PROBABILITA_RIVA}
+out = {"lato": W.MAP_SIZE, "montagne": W.MOUNTAIN_SIZE, "riva": azioni.PROBABILITA_RIVA,
+       "raggio_riva": azioni.RAGGIO_RIVA}
 w = W.World(1, survival=True)
 out["dentro"] = all(x + W.MOUNTAIN_SIZE[0] <= W.MAP_SIZE and y + W.MOUNTAIN_SIZE[1] <= W.MAP_SIZE
                     for x, y in W.MOUNTAIN_ORIGINS)
@@ -1851,19 +1954,20 @@ print(json.dumps(out))
 
 
 class MappaPiccolaTests(unittest.TestCase):
-    """La mappa del gioco, 64 x 64, in un processo con GODMODE_MAPPA=64."""
+    """La mappa del gioco, 48 x 48, in un processo con GODMODE_MAPPA=48."""
 
-    def test_la_mappa_da_64_si_costruisce_e_la_colonia_vive(self):
-        ambiente = dict(os.environ, GODMODE_MAPPA="64")
+    def test_la_mappa_da_48_si_costruisce_e_la_colonia_vive(self):
+        ambiente = dict(os.environ, GODMODE_MAPPA="48")
         uscita = subprocess.run([sys.executable, "-c", PROVA_MAPPA_64], env=ambiente, capture_output=True,
                                 text=True, check=True, cwd=os.path.dirname(os.path.abspath(__file__)))
         out = json.loads(uscita.stdout.strip().splitlines()[-1])
-        self.assertEqual(out["lato"], 64)
-        self.assertEqual(out["montagne"], [15, 12])          # la sagoma da 30 x 24 a metà
+        self.assertEqual(out["lato"], 48)
+        self.assertEqual(out["montagne"], [11, 9])           # la sagoma da 30 x 24 in scala
         self.assertTrue(out["dentro"])                       # le montagne stanno nella mappa
         self.assertTrue(out["partenza"])                     # i conigli partono nella radura
-        self.assertEqual(out["acqua"], 73)                   # il laghetto è un quarto (297 a 128)
+        self.assertEqual(out["acqua"], 45)                   # il laghetto in scala (297 a 128)
         self.assertEqual(out["riva"], 0.25)                  # l'erba non è più triplicata
+        self.assertEqual(out["raggio_riva"], 2)               # 3 x 48/128 arrotondato per eccesso
         self.assertGreater(out["vivi_g30"], 0)               # con l'aiutante a regole la colonia c'è ancora
 
 

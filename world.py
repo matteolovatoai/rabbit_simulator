@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -26,15 +27,20 @@ WANDER_TO_EMPTY = 0.8       # quando cambia direzione, l'80% delle volte va vers
 REPRODUCTION_END_AGE = 7 * TICKS_PER_DAY
 ILLNESS_RISK = 2
 OLD_AGE_DAY = 16
-# Lato della mappa: 64 di default; GODMODE_MAPPA=128 torna alla mappa grande. Le regole sono tarate su 128: le lunghezze della
+# Lato della mappa: 48 di default; GODMODE_MAPPA=64 o 128 per le mappe più grandi. Le regole sono tarate su 128: le lunghezze della
 # geografia si scalano con in_scala, le quantità legate all'area con in_scala_area.
-MAP_SIZE = int(os.environ.get("GODMODE_MAPPA", 64))
+MAP_SIZE = int(os.environ.get("GODMODE_MAPPA", 48))
 SCALA = MAP_SIZE / 128
 
 
 def in_scala(n: float) -> int:
     """Una lunghezza tarata sulla mappa da 128, portata al lato attuale (almeno 1)."""
     return max(1, int(n * SCALA + 0.5))
+
+
+def in_scala_su(n: float) -> int:
+    """Come in_scala, ma arrotondata per eccesso: per i raggi che sotto 1,5 celle sparirebbero."""
+    return max(1, math.ceil(n * SCALA))
 
 
 def in_scala_area(n: float) -> float:

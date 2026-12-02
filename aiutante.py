@@ -215,6 +215,78 @@ def regione_colpita(world, chiamata, area=None):
     return popolazione.most_common(1)[0][0] if popolazione else None
 
 
+
+# ---------------------------------------------------------------- i riflessi, con il tempo di reazione
+# Dopo un attacco del giocatore l'aiutante ci mette RITARDO_RIFLESSO passi a reagire.
+# Se a quel punto l'attacco è ancora in corso, risponde; se è già finito, è troppo tardi.
+RITARDO_RIFLESSO = TICKS_PER_DAY // 2   # mezzo giorno: 4 passi, 2 secondi con il tick di default
+
+# la contromossa dell'aiutante a regole, per tipo di attacco
+#   pioggia: l'erba bruciata o sciolta ricresce il doppio
+#   normale: toglie subito siccità, inverno o caldo
+#   concime: l'erba tolta torna a crescere anche lontano dall'acqua
+#   fuga:    un portale porta i conigli dalla regione colpita alla regione più verde
+CONTROMOSSE = {
+    "fuoco": "pioggia", "lava": "pioggia",
+    "siccita": "normale", "inverno": "normale", "caldo": "normale",
+    "ombra_permanente": "concime", "ghiaccio": "concime",
+    "epidemia": "fuga", "meteore": "fuga", "tornado": "fuga", "buco_nero": "fuga",
+}
+
+
+def attacco_in_corso(world, chiamata):
+    """True se l'attacco sta ancora facendo effetto: meteo che dura, fuoco e
+    ghiaccio non ancora spenti, lava, tornado, meteore in volo, ondate di
+    epidemia, buchi neri aperti, ombra. Gli attacchi istantanei (incendio a
+    regole, erba tolta, carote distrutte, terremoto, voragine) sono già finiti."""
+    tipo, t = tipo_di_attacco(chiamata), world.tick
+    if tipo in ("siccita", "inverno", "caldo"):
+        return tipo in world.meteo.values() or (tipo == "siccita" and any(f >= t for f in world.siccita_fine.values()))
+    return {
+        "fuoco": any(f > t for f in world.fuoco_fine.values()),
+        "ghiaccio": any(f > t for f in world.ghiaccio_fine.values()),
+        "lava": bool(world.colate or world.lava_attiva),
+        "tornado": bool(world.tornado_attivi),
+        "meteore": bool(world.meteore_in_volo),
+        "epidemia": bool(world.ondate_epidemia),
+        "buco_nero": bool(world.buchi_neri),
+        "ombra_permanente": bool(world.ombra),
+    }.get(tipo, False)
+
+
+def contromossa(world, chiamata, regione):
+    """La contromossa dell'aiutante a regole all'attacco nella regione: [chiamata] o []."""
+    tipo = tipo_di_attacco(chiamata)
+    mossa = CONTROMOSSE.get(tipo)
+    contromossa.motivo = ""
+    if mossa is None or regione is None or not world.rabbits:
+        return []
+    if mossa == "pioggia":
+        contromossa.motivo = f"dopo {tipo} a {regione} la pioggia fa ricrescere l'erba il doppio"
+        return [{"tool": "cambia_meteo", "args": {"evento": "pioggia", "regione": regione}}]
+    if mossa == "normale":
+        contromossa.motivo = f"il meteo normale toglie {tipo} a {regione}"
+        return [{"tool": "cambia_meteo", "args": {"evento": "normale", "regione": regione}}]
+    if mossa == "concime":
+        contromossa.motivo = f"dopo {tipo} a {regione} il concime fa tornare l'erba"
+        return [{"tool": "concime", "args": {"regione": regione}}]
+    s = stato(world)   # fuga: verso la regione più verde, meglio se con acqua
+    altre = [r for r in REGIONI_AIUTANTE if r != regione]
+    a = max(altre, key=lambda r: (s[r]["acqua_pct"] > 0, s[r]["erba_alta"]))
+    contromossa.motivo = f"dopo {tipo} a {regione} un portale porta i conigli a {a}, dove c'è più erba"
+    return [{"tool": "portale", "args": {"da": regione, "a": a}}]
+
+
+contromossa.motivo = ""
+
+
+def testo_riflesso(world, memoria, chiamata, regione):
+    """Il testo per l'aiutante LLM quando deve reagire a un attacco ancora in corso."""
+    nome = tipo_di_attacco(chiamata)
+    return (testo_per_llm(world, memoria) + f"\n\nRIFLESSO: il giocatore ha lanciato {nome} a {regione} "
+            "e l'attacco è ancora in corso. Scegli UNA contromossa che lo contrasti adesso.")
+
+
 DESCRIZIONI = {
     "crea_acqua": "Crea acqua nella regione. fiume: una striscia larga 5 celle che attraversa "
                   "la regione, con un guado ogni 25 celle dove i conigli passano. lago: un "

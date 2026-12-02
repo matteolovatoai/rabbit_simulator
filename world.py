@@ -95,8 +95,8 @@ SEASON_GROWTH = (1.0, 0.2, 2.0, 1.75)
 EPIDEMIC_FIRST_DAY = 7      # giorno del mondo, contando da zero
 EPIDEMIC_INTERVAL = 20
 METEORA_VOLO_MS = 900
-HUNGER_PER_TICK = 5
-WINTER_HUNGER_PER_TICK = 15
+HUNGER_PER_DAY = 10          # cibo consumato alla fine di ogni giorno
+WINTER_HUNGER_PER_DAY = 30   # d'inverno, nella regione del coniglio
 FOOD_PER_MEAL = 30
 BIRTH_MIN_FOOD = 90
 BIRTH_FOOD_COST = 40
@@ -759,7 +759,6 @@ class World:
             self.regrow_grass()
 
         occupied = {rabbit.position for rabbit in active}
-        starving = {rabbit.id for rabbit in active if rabbit.food == 0}
         if self.daylight:
             self.daytime_actions(active, occupied)
         else:
@@ -777,11 +776,13 @@ class World:
         newborns = self.reproduce(parents, occupied)
 
         survivors = []
+        fine_giornata = self.tick % TICKS_PER_DAY == 0
         for rabbit in active:
-            rabbit.food = max(0, rabbit.food - consumo_fame(self, rabbit))
-            if rabbit.food == 0 and rabbit.id in starving:
-                self.record_death(rabbit, DeathCause.HUNGER)
-                continue
+            if fine_giornata:   # il cibo si consuma una volta al giorno, alla fine
+                if rabbit.food == 0:   # a 0 dalla fine del giorno prima e non ha mangiato
+                    self.record_death(rabbit, DeathCause.HUNGER)
+                    continue
+                rabbit.food = max(0, rabbit.food - consumo_fame(self, rabbit))
             survivors.append(rabbit)
         self.rabbits = survivors + newborns
         colpisci_conigli(self, self.fuoco_fine, DeathCause.FIRE)

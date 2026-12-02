@@ -37,8 +37,8 @@ from random import Random
 from azioni import PROBABILITA_RIVA, RAGGIO_RIVA, celle_di, regione_di
 from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
 from world import (
-    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, MAP_SIZE, TICKS_PER_DAY, WEATHER_DAYS,
-    WINTER_HUNGER_PER_TICK, Terrain, in_scala_area,
+    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_DAY, MAP_SIZE, TICKS_PER_DAY, WEATHER_DAYS,
+    WINTER_HUNGER_PER_DAY, Terrain, in_scala_area,
 )
 
 TURNO_AIUTANTE = WEATHER_DAYS * TICKS_PER_DAY   # 40 passi = 5 giorni
@@ -294,8 +294,8 @@ da sterminare: nessuna catastrofe locale la colpisce tutta.
 
 Come funziona il mondo:
 - I conigli mangiano erba alta: un pasto dà {FOOD_PER_MEAL} di cibo e la cella diventa terra.
-- Ogni passo (8 al giorno) un coniglio perde {HUNGER_PER_TICK} di cibo, {WINTER_HUNGER_PER_TICK} \
-d'inverno. Se resta a 0 muore di fame.
+- Alla fine di ogni giorno un coniglio perde {HUNGER_PER_DAY} di cibo, {WINTER_HUNGER_PER_DAY} \
+d'inverno. Se arriva alla fine del giorno con 0 di cibo muore di fame.
 - Lontano dall'acqua l'erba mangiata torna alta molto lentamente: {GRASS_REGROWTH} celle al \
 giorno su tutta la mappa.
 - Vicino all'acqua (entro {RAGGIO_RIVA} celle) l'erba ricresce in fretta: ogni alba ogni cella \
@@ -320,7 +320,7 @@ fertile senza altri conigli vicini cerca l'erba apposta per partorire.
 regione con meno conigli per circa 30 celle; se il cibo scende troppo torna a cercare erba.
 - Un coniglio sazio gira per la mappa, di solito verso le zone con meno conigli; quando ha \
 fame cerca l'erba alta più vicina. Dove ci sono troppi conigli vicini se ne vanno.
-- Le carote nascono di rado; un coniglio che ne vede una vicina ci corre e per 5 passi \
+- Le carote nascono di rado; un coniglio che ne vede una vicina ci corre e quel giorno \
 non consuma cibo.
 - Ogni 20 giorni un'epidemia colpisce la regione con più conigli e ne uccide la metà: \
 una colonia divisa fra più regioni perde meno. Preparare acqua o concime nelle regioni \

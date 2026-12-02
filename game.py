@@ -65,7 +65,7 @@ AVVISI_GUARDRAIL = {
     2: "Guardrail · Autorizzazione per effetti su larga scala",
 }
 FPS = 60
-BANNER_MARGINE = 16   # distanza del banner della cronaca dai bordi della mappa
+BANNER_MARGINE = 16   # distanza del banner dai bordi della mappa
 BANNER_INTERNO = 16
 EFFETTI_ISTANTANEI_MS = {"terremoto": 880, "voragine": 740}
 APERTURA_VORAGINE_MS = 400
@@ -81,6 +81,7 @@ SUBTLE = "#afc0c4"
 ACCENT = "#b8e493"
 RED = "#ff706a"
 WARNING = "#f9b36c"
+COLORI_BANNER = {"Narratore": "#8fd3ff", "Divinità": RED}   # chi parla nel banner
 SEASON_COLORS = {
     "Autunno": (255, 157, 82),
     "Inverno": (192, 229, 255),
@@ -404,6 +405,8 @@ class Game:
         if (not comando or self.in_attesa is not None or self.posa_portale or self.puntamento is not None
                 or (self.sfida_guardrail and self.partita_finita)):
             return
+        if self.banner_aperto is not None:
+            self.chiudi_banner()   # un nuovo messaggio vale come "continua"
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
         if self.anteprima_guardrail is not None:
             piano, area = self.anteprima_guardrail
@@ -422,8 +425,8 @@ class Game:
 
         Si applica qui, nel thread del gioco, mai nel thread dell'interprete.
         """
-        if self.in_attesa is None or not self.in_attesa[2].done():
-            return
+        if self.in_attesa is None or not self.in_attesa[2].done() or self.banner_aperto is not None:
+            return   # con un banner aperto la risposta aspetta che il giocatore lo chiuda
         mondo, comando, future = self.in_attesa
         self.in_attesa = None
         if mondo is not self.world or (self.sfida_guardrail and mondo.finished):
@@ -437,6 +440,7 @@ class Game:
                 decisione = "proponi"
         except Exception as errore:
             self.messaggi.append(f"Errore dell'interprete: {errore}")
+            self.apri_risposta()
             return
         if self.sfida_guardrail:
             if decisione == "proponi":
@@ -485,6 +489,13 @@ class Game:
             self.messaggi.append("Nessuna azione: comando non riconosciuto.")
         if self.world.finished:
             self.ferma_partita()
+        self.apri_risposta()
+
+    def apri_risposta(self):
+        """La risposta della divinità si legge nel banner, a gioco fermo, come la cronaca."""
+        if self.eventi_divini:
+            giorno = self.world.tick // TICKS_PER_DAY + 1
+            self.apri_banner("Divinità", "\n".join(self.messaggi), giorno)
 
     def mostra_puntamento(self):
         mira = self.puntamento
@@ -741,7 +752,8 @@ class Game:
 
     def applica_cronaca(self):
         """Quando la cronaca è pronta si apre il banner e il gioco si ferma."""
-        if self.cronaca_in_attesa is None or not self.cronaca_in_attesa[-1].done():
+        if (self.cronaca_in_attesa is None or not self.cronaca_in_attesa[-1].done()
+                or self.banner_aperto is not None):
             return
         mondo, giorno, future = self.cronaca_in_attesa
         self.cronaca_in_attesa = None
@@ -752,18 +764,18 @@ class Game:
         except Exception:
             testo = ""
         if testo:
-            self.apri_cronaca(giorno, testo)
+            self.apri_banner("Narratore", testo, giorno)
 
-    def apri_cronaca(self, giorno: int, testo: str):
-        if self.cronaca_aperta is None:
-            self.pausa_prima_della_cronaca = self.paused
-        self.cronaca_aperta = (giorno, testo)
+    def apri_banner(self, chi: str, testo: str, giorno: int):
+        if self.banner_aperto is None:
+            self.pausa_prima_del_banner = self.paused
+        self.banner_aperto = (chi, testo, giorno)
         self.paused = True
         self.elapsed_ms = 0
 
-    def chiudi_cronaca(self):
-        self.cronaca_aperta = None
-        self.paused = self.pausa_prima_della_cronaca or self.world.finished
+    def chiudi_banner(self):
+        self.banner_aperto = None
+        self.paused = self.pausa_prima_del_banner or self.partita_finita
         self.elapsed_ms = 0
 
     def reset(self):
@@ -804,8 +816,8 @@ class Game:
         self.versione_aiutante = 0
         self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
         self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca
-        self.cronaca_aperta = None      # (giorno, testo) mentre il banner è aperto
-        self.pausa_prima_della_cronaca = False
+        self.banner_aperto = None       # (chi parla, testo, giorno) mentre il banner è aperto
+        self.pausa_prima_del_banner = False
         self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"
                                   + (" e reagisce agli attacchi" if self.nome_aiutante != "nessuno" else "")]
         # la mappa parte senza erba alta: senza un intervento subito i conigli
@@ -988,16 +1000,19 @@ class Game:
     def event(self, event: pygame.event.Event) -> bool:
         if event.type == pygame.QUIT:
             return False
-        if self.cronaca_aperta is not None:
+        if self.banner_aperto is not None:
+            # dopo l'invio il campo del comando resta attivo: se è vuoto i tasti chiudono il banner
             chiude = (
-                (event.type == pygame.KEYDOWN and not self.command_focused
+                (event.type == pygame.KEYDOWN and not (self.command_focused and self.comando.strip())
                  and event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE,
                                    pygame.K_F2))
                 or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
                     and MAP_VIEW.collidepoint(event.pos))
             )
             if chiude:
-                self.chiudi_cronaca()
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                    self.set_command_focus(False)   # lo spazio non finisce nel campo del comando
+                self.chiudi_banner()
                 return True
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
@@ -1777,7 +1792,7 @@ class View:
             for i, riga in enumerate(a_capo(avviso, self.small, CONTROLS_WIDTH)):
                 self.text(riga, (x, COMMAND_BOX.bottom + 8 + i * self.small.get_linesize()), WARNING, self.small)
 
-        if game.eventi_divini and game.messaggi:
+        if game.eventi_divini and game.messaggi and game.banner_aperto is None:
             righe = [r for messaggio in game.messaggi for paragrafo in messaggio.splitlines()
                      for r in a_capo(paragrafo, self.small, MAP_VIEW.width - 36)]
             altezza = self.small.get_linesize()
@@ -1788,7 +1803,7 @@ class View:
             pygame.draw.rect(self.screen, BACKGROUND, rect, border_radius=4)
             for i, riga in enumerate(righe):
                 self.text(riga, (x_testo, y_testo + altezza * i), TEXT, self.small)
-        else:
+        elif not game.eventi_divini:
             righe = [r for messaggio in game.messaggi for r in a_capo(messaggio, self.small, CONTROLS_WIDTH)]
             for i, riga in enumerate(righe[:2]):
                 colore = RED if riga.startswith(("Rifiutato", "Errore")) else (
@@ -1886,29 +1901,35 @@ class View:
         self.draw_effetti_mappa(game)
         self.draw_varchi(game)
         self.draw_puntamento(game, pos)
-        if game.cronaca_aperta is None:   # sotto il banner della cronaca non si vede
+        if game.banner_aperto is None:   # sotto il banner non si vede
             self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
         self.draw_command(game)
-        self.draw_cronaca(game)
+        self.draw_banner(game)
 
-    def draw_cronaca(self, game: Game):
-        """Il banner della cronaca in fondo alla mappa, mentre il gioco è fermo."""
-        if game.cronaca_aperta is None:
+    def draw_banner(self, game: Game):
+        """Il banner in fondo alla mappa (cronaca o risposta della divinità), mentre il gioco è fermo."""
+        if game.banner_aperto is None:
             return
-        giorno, testo = game.cronaca_aperta
+        chi, testo, giorno = game.banner_aperto
+        colore = COLORI_BANNER[chi]
         larghezza = MAP_VIEW.width - 2 * BANNER_MARGINE
-        righe = a_capo(testo, self.body, larghezza - 2 * BANNER_INTERNO)
+        righe = [r for paragrafo in testo.splitlines()
+                 for r in a_capo(paragrafo, self.body, larghezza - 2 * BANNER_INTERNO)]
         altezza = 2 * BANNER_INTERNO + 30 + 23 * len(righe) + 26
         rect = pygame.Rect(MAP_VIEW.x + BANNER_MARGINE, MAP_VIEW.bottom - BANNER_MARGINE - altezza,
                            larghezza, altezza)
         fondo = pygame.Surface(rect.size, pygame.SRCALPHA)
         fondo.fill((*pygame.Color(PANEL)[:3], 238))
         self.screen.blit(fondo, rect)
-        pygame.draw.rect(self.screen, ACCENT, rect, 2, border_radius=6)
+        pygame.draw.rect(self.screen, colore, rect, 2, border_radius=6)
         x, y = rect.x + BANNER_INTERNO, rect.y + BANNER_INTERNO
-        self.text(f"Cronaca dell'aiutante · giorno {giorno}", (x, y), ACCENT)
+        nome = self.small.render(chi.upper(), True, BACKGROUND)
+        etichetta = pygame.Rect(x, y - 2, nome.get_width() + 16, 24)
+        pygame.draw.rect(self.screen, colore, etichetta, border_radius=4)
+        self.screen.blit(nome, nome.get_rect(center=etichetta.center))
+        self.text(f"Giorno {giorno}", (etichetta.right + 10, y + 2), SUBTLE, self.small)
         y += 30
         for riga in righe:
             self.text(riga, (x, y), TEXT)

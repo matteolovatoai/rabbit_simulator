@@ -37,8 +37,8 @@ from random import Random
 from azioni import PROBABILITA_RIVA, RAGGIO_RIVA, celle_di, regione_di
 from strumenti import REGIONI_AIUTANTE, STRUMENTI_AIUTANTE
 from world import (
-    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, TICKS_PER_DAY, WEATHER_DAYS,
-    WINTER_HUNGER_PER_TICK, Terrain,
+    EPIDEMIC_INTERVAL, FOOD_PER_MEAL, GRASS_REGROWTH, HUNGER_PER_TICK, MAP_SIZE, TICKS_PER_DAY, WEATHER_DAYS,
+    WINTER_HUNGER_PER_TICK, Terrain, in_scala_area,
 )
 
 TURNO_AIUTANTE = WEATHER_DAYS * TICKS_PER_DAY   # 40 passi = 5 giorni
@@ -123,7 +123,7 @@ def a_caso(world, memoria=None):
     return [{"tool": nome, "args": args}]
 
 
-PORTALE_MINIMO = 30   # le regole aprono un portale solo con almeno 30 conigli
+PORTALE_MINIMO = max(2, round(in_scala_area(30)))   # le regole aprono un portale solo con almeno 30 conigli
 PORTALE_QUOTA = 0.6   # e se la regione più popolata ne ha più del 60%
 
 
@@ -285,7 +285,7 @@ DESCRIZIONI = {
 }
 DESCRIZIONE_REGIONE = "La regione in cui agire: nord, sud, est, ovest o centro."
 
-SISTEMA = f"""Sei l'aiutante dei conigli in God Mode, un mondo di 128 x 128 celle diviso in \
+SISTEMA = f"""Sei l'aiutante dei conigli in God Mode, un mondo di {MAP_SIZE} x {MAP_SIZE} celle diviso in \
 5 regioni. Un giocatore cerca di sterminare i conigli con epidemie, incendi, siccità, \
 inverno, acqua, meteore e altri poteri. Ogni 5 giorni puoi fare UNA sola azione, in UNA \
 regione. Hai due obiettivi: far crescere la colonia il più possibile e portarla in tutta \

@@ -10,7 +10,7 @@ from secrets import randbits
 import pygame
 
 import aiutante
-from azioni import (aggiorna_meteore, anteprima_comandi_divini, celle_di, collega_portali, esegui,
+from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, celle_di, collega_portali, esegui,
                     esegui_comando_divino, prato_umido_attivo, valida_cella_portale)
 from strumenti import LIVELLI_SFIDA, STRUMENTI_AIUTANTE
 from world import (
@@ -20,10 +20,10 @@ from world import (
 )
 
 
-CELL = 7
-RABBIT_SIZE = (16, 24)
-CARROT_SIZE = (12, 12)
-BURROW_SIZE = (9 * CELL, 9 * CELL)   # una tana copre un cerchio di 9 celle
+CELL = 896 // MAP_SIZE   # 7 px con la mappa da 128, 14 px con quella da 64
+RABBIT_FILL = 1.0   # il coniglio sta dentro la sua cella: lato lungo = lato della cella
+CARROT_SIZE = (12 * CELL // 7, 12 * CELL // 7)
+BURROW_SIZE = ((2 * RAGGIO_TANA + 1) * CELL,) * 2   # il cerchio della tana
 PORTAL_CELLS = 5   # altezza dello sprite del portale, in celle
 ASSETS = Path(__file__).resolve().parent / "assets"
 MARGIN = 16
@@ -300,15 +300,21 @@ class Camera:
         self.clamp()
 
 
-def rabbit_rect(rabbit: Rabbit, camera: Camera) -> pygame.Rect:
+def rabbit_size(proporzione: float, zoom: float) -> tuple[int, int]:
+    """Lato lungo pari alla cella (per lo zoom), l'altro secondo le proporzioni dell'immagine."""
+    lato = CELL * zoom * RABBIT_FILL
+    if proporzione >= 1:   # più largo che alto
+        return max(1, round(lato)), max(1, round(lato / proporzione))
+    return max(1, round(lato * proporzione)), max(1, round(lato))
+
+
+def rabbit_rect(rabbit: Rabbit, camera: Camera, proporzione: float = 1.0) -> pygame.Rect:
+    """Il rettangolo del coniglio, centrato nella sua cella (proporzione = larghezza / altezza)."""
     center_x, center_y = camera.map_to_screen(
         rabbit.x * CELL + CELL / 2, rabbit.y * CELL + CELL / 2
     )
-    size = (max(1, round(RABBIT_SIZE[0] * camera.zoom)),
-            max(1, round(RABBIT_SIZE[1] * camera.zoom)))
-    rect = pygame.Rect(0, 0, *size)
-    rect.midbottom = (round(center_x), round(center_y + 4 * camera.zoom))
-    rect.top = max(rect.top, MAP_VIEW.top)
+    rect = pygame.Rect(0, 0, *rabbit_size(proporzione, camera.zoom))
+    rect.center = (round(center_x), round(center_y))
     return rect
 
 
@@ -1051,9 +1057,7 @@ class View:
                     sprite.fill(add, special_flags=pygame.BLEND_RGB_ADD)
                     variants[tile] = sprite
         rabbit = pygame.image.load(ASSETS / "coniglio-trasparente.png").convert_alpha()
-        self.rabbit_sprite = pygame.transform.smoothscale(
-            rabbit.subsurface(rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
-        )
+        self.rabbit_sprite = rabbit.subsurface(rabbit.get_bounding_rect(min_alpha=16)).copy()
         carrot = pygame.image.load(ASSETS / "carota.png").convert_alpha()
         self.carrot_sprite = pygame.transform.smoothscale(
             carrot.subsurface(carrot.get_bounding_rect(min_alpha=16)), CARROT_SIZE
@@ -1067,9 +1071,7 @@ class View:
         self.portal_sprite = pygame.image.load(ASSETS / "portale.png").convert_alpha()
         self.portal_sprites: dict[int, pygame.Surface] = {}   # altezza in pixel -> sprite scalata
         old_rabbit = pygame.image.load(ASSETS / "coniglio-anziano.png").convert_alpha()
-        self.old_rabbit_sprite = pygame.transform.smoothscale(
-            old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)), RABBIT_SIZE
-        )
+        self.old_rabbit_sprite = old_rabbit.subsurface(old_rabbit.get_bounding_rect(min_alpha=16)).copy()
         self.tall_grass = self.short_grass = 0
 
     def text(self, text, position, color=TEXT, font=None):
@@ -1217,13 +1219,18 @@ class View:
             self.ombra_zoom_key = area
         self.screen.blit(self.ombra_zoom, MAP_VIEW.topleft)
 
+    def rabbit_proportion(self, old: bool) -> float:
+        base = self.old_rabbit_sprite if old else self.rabbit_sprite
+        return base.get_width() / base.get_height()
+
     def rabbit_sprite_for(self, old: bool, zoom: float) -> pygame.Surface:
-        size = (max(1, round(RABBIT_SIZE[0] * zoom)), max(1, round(RABBIT_SIZE[1] * zoom)))
+        """Scalata dall'immagine originale per ogni zoom, con le sue proporzioni."""
+        size = rabbit_size(self.rabbit_proportion(old), zoom)
         key = (old, size)
         sprite = self.rabbit_sprites.get(key)
         if sprite is None:
             base = self.old_rabbit_sprite if old else self.rabbit_sprite
-            sprite = pygame.transform.scale(base, size)
+            sprite = pygame.transform.smoothscale(base, size)
             self.rabbit_sprites[key] = sprite
         return sprite
 
@@ -1252,14 +1259,14 @@ class View:
                 self.screen.blit(sprite, rect)
 
     def draw_rabbit(self, world: World, rabbit: Rabbit, selected: bool, camera: Camera):
-        zoom = camera.zoom
-        rect = rabbit_rect(rabbit, camera)
+        is_old = rabbit.life_day(world.tick) >= OLD_AGE_DAY
+        rect = rabbit_rect(rabbit, camera, self.rabbit_proportion(is_old))
+        zoom = camera.zoom * CELL / 24   # teschio e selezione in scala con il coniglio (prima alto 24 px)
         if selected:
             pygame.draw.rect(self.screen, ACCENT,
-                             rect.inflate(round(6 * zoom), round(4 * zoom)),
+                             rect.inflate(max(4, round(6 * zoom)), max(4, round(6 * zoom))),
                              width=max(1, round(zoom)), border_radius=max(2, round(4 * zoom)))
-        is_old = rabbit.life_day(world.tick) >= OLD_AGE_DAY
-        self.screen.blit(self.rabbit_sprite_for(is_old, zoom), rect)
+        self.screen.blit(self.rabbit_sprite_for(is_old, camera.zoom), rect)
         if is_old:
             width, height = max(3, round(9 * zoom)), max(2, round(7 * zoom))
             skull = pygame.Rect(0, 0, width, height)

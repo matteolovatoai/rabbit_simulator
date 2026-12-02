@@ -24,7 +24,7 @@ from statistics import mean
 import aiutante
 from azioni import esegui
 from strumenti import STRUMENTI_AIUTANTE
-from world import TICKS_PER_DAY
+from world import MAP_SIZE, TICKS_PER_DAY
 
 GIORNI = 40
 SEED = [1, 2, 3, 4, 5]
@@ -51,7 +51,7 @@ def regioni_abitate(world):
     return sum(n >= SOGLIA_REGIONE for n in conta.values())
 
 
-BLOCCO = 16   # la copertura divide la mappa in 8 x 8 blocchi da 16 x 16 celle
+BLOCCO = MAP_SIZE // 8   # la copertura divide la mappa in 8 x 8 blocchi (16 x 16 celle sulla mappa da 128)
 
 
 def copertura(world):
@@ -101,7 +101,14 @@ def partita(nome, seed, sfida=False, riflessi=False):
                            "eseguita": bool(esito and esito["eseguita"]),
                            "messaggio": messaggio, "racconto": racconto,
                            "errore_api": ultima.get("errore")})
+        if world.finished:   # colonia estinta: il mondo non va più avanti, i giorni che restano valgono 0
+            giorni = GIORNI - len(popolazione)
+            popolazione += [0] * giorni
+            regioni += [0] * giorni
+            coperture += [0.0] * giorni
+            break
     return {"aiutante": nome, "seed": seed, "vivi_giorno_40": len(world.rabbits),
+            "estinta_il_giorno": world.tick // TICKS_PER_DAY + 1 if world.finished else None,
             "regioni_giorno_40": regioni_abitate(world),
             # il primo giorno con tutte e 5 le regioni abitate (None se non ci arriva)
             "giorno_5_regioni": next((g + 1 for g, n in enumerate(regioni) if n == 5), None),

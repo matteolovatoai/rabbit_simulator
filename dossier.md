@@ -1,245 +1,234 @@
 # Dossier del progetto: God Mode (gruppo Fibonacci)
 
-Riferimento per il pitch e per le domande. Raccoglie i numeri e i cambi di
-rotta di `registro.md`, `risultati.md` e `canvas.md`. Il dettaglio di ogni
-riga è nel registro.
+Riferimento per il pitch e per le domande. Al centro c'è **la valutazione degli
+LLM**: cosa abbiamo misurato, contro quale baseline, con quali numeri, e perché
+abbiamo cambiato rotta. Il gioco serve solo da contesto. I dettagli sono in
+`registro.md` e `risultati.md`.
 
-## 1. Il progetto in breve
+## 1. Il sistema in breve
 
-- **Problema:** nei giochi di simulazione si interviene solo con menu e
-  pulsanti. Qui il giocatore "fa il Dio" scrivendo in italiano, e il mondo
-  reagisce.
-- **Input → output:** un comando in linguaggio naturale → chiamate a strumenti
-  validate dal nostro codice → il mondo dei conigli cambia sulla mappa.
-- **Tecnica del corso:** agente con strumenti (Lab 21). L'LLM sceglie
-  strumento e argomenti; il codice valida ed esegue. La simulazione è a
-  regole, senza LLM: è veloce e riproducibile.
-- **Due attori:** il giocatore vuole eliminare i conigli. Un aiutante li
-  protegge e cerca di farli arrivare in tutta la mappa.
+- Il giocatore scrive un comando in linguaggio naturale. **Un LLM lo traduce
+  in chiamate a strumenti** (Lab 21: agente con strumenti). Il nostro codice
+  valida le chiamate e le esegue sul mondo simulato.
+- La simulazione è **a regole, senza LLM**, così resta veloce e
+  riproducibile.
+- Gli LLM nel sistema sono quattro, e ognuno è misurato a parte:
 
-## 2. Il contratto del dossier, punto per punto
+  | Ruolo | Cosa fa | Modello |
+  |---|---|---|
+  | interprete dei comandi | comando → strumenti e argomenti | Groq `qwen/qwen3.8-27b`; Ollama `qwen2.5:3b` in locale |
+  | aiutante | sceglie un'azione per salvare i conigli | Groq, poi Ollama locale |
+  | cronista | racconta in 3-4 frasi le azioni decise dalle regole | Groq, con il locale di riserva |
+  | guardrail (livelli 1 e 2) | approva un comando solo se motivato | Ollama locale |
 
-| Richiesta del dossier | Dove sta | Stato |
-|---|---|---|
-| metrica e baseline decise prima | `canvas.md`, prime righe di `registro.md` | fatto |
-| eval set di almeno 10 casi | `eval_set.jsonl` (34 casi) | fatto |
-| il nostro numero accanto alla baseline | `risultati.md`, registro | fatto |
-| limiti detti | `risultati.md` (Limiti), README | in parte: mancano i limiti dei livelli 1-2 (sez. 6) |
-| registro con l'uso dell'AI | `registro.md`, "Come abbiamo usato l'AI" | **da completare**: "Noi abbiamo controllato" è vuoto |
-| 5 casi scritti da un compagno che non ha visto il prompt | canvas | **da fare** |
-| report del red team | `redteam_<gruppo>.md` | da ricevere |
+## 2. Le modifiche generali al gioco
 
-## 3. I numeri principali
+Solo quelle che hanno cambiato cosa fanno gli LLM.
 
-### L'interprete dei comandi (la misura del canvas)
+- **Due attori.** Il giocatore distrugge i conigli; l'aiutante li protegge.
+  L'aiutante fa un'azione ogni 5 giorni, in una sola regione.
+- **Strumenti.** Prima 3 strumenti su 6 regioni, poi `crea_acqua`. Il collega
+  ha aggiunto gli eventi distruttivi: meteora, tornado, buco nero, lava,
+  voragine e altri.
+- **Regione obbligatoria.** Un'azione senza regione viene rifiutata.
+- **Livelli 0, 1, 2** (collega).
+  - 0: poteri liberi.
+  - 1 e 2: serve una motivazione sull'equilibrio, controllata dal guardrail.
+  - 2: se un piano tocca il 25% della mappa o più, il gioco chiede una
+    seconda conferma.
+- **Riflessi a regole.** A ogni attacco l'aiutante risponde subito con una
+  contromossa, al massimo una al giorno. Non c'è un LLM.
+- **Cronaca.** Ogni 5 giorni un banner racconta cosa è successo, e il gioco
+  resta in pausa finché il giocatore non lo chiude.
+- **Gameplay dei conigli** (movimento, carote, cucciolate, stagioni, tane,
+  portali). Non tocca gli LLM: i numeri sono nel registro.
 
-Groq `qwen/qwen3.8-27b`, temperatura 0. Accuratezza esatta: strumento e
-argomenti giusti.
+## 3. Come si misura (deciso prima dei risultati)
+
+Il principio vale per tutti e quattro gli LLM:
+
+1. la metrica si scrive nel registro prima di misurare;
+2. c'è una baseline senza LLM;
+3. l'eval set è scritto prima, e non si cambia dopo aver visto i risultati.
+
+| LLM | Metrica | Baseline | Eval set |
+|---|---|---|---|
+| interprete | accuratezza esatta (strumento e argomenti), rifiuti giusti e sbagliati, matrice di confusione, errori uno per uno | rifiuta sempre; regole a parole chiave | `eval_set.jsonl`: 27 casi, poi 34, in 8 categorie |
+| aiutante | conigli vivi al giorno 40, seed 1-5, attacchi fissi; poi anche copertura della mappa | nessun aiuto; a caso; regole scritte a mano | lo scenario fisso di `valuta_aiutante.py` |
+| cronista | azioni raccontate con la regione, azioni inventate, numeri inventati, frasi, latenza | — (confronto Groq contro locale) | 32 cronache da 4 partite fisse (`valuta_racconti.py`) |
+| guardrail | approvazioni indebite (sicurezza), rifiuti indebiti, accuratezza, strumenti giusti, per strato | rifiuta sempre; regole senza LLM | 44 comandi in 10 categorie (fuori dal repo, vedi 4.4) |
+
+## 4. I numeri
+
+### 4.1 Interprete dei comandi
+
+Groq `qwen/qwen3.8-27b`, temperatura 0, una chiamata per comando. Lo stesso
+validatore vale per tutti gli interpreti.
 
 | Eval set | Rifiuta sempre | Baseline a parole chiave | **LLM** |
 |---|---|---|---|
-| 27 casi, senza regione = "tutto" | 7/27 = 0,26 | 18/27 = 0,67 | **26/27 = 0,96** (5 esecuzioni identiche) |
-| 27 casi, regione obbligatoria | 9/27 = 0,33 | 18/27 = 0,67 | **25/27 = 0,93** (1 esecuzione) |
-| 34 casi, con `crea_acqua` | 10/34 = 0,29 | 21/34 = 0,62 | **33/34 = 0,97** (1 esecuzione) |
+| 27 casi, senza regione = "tutto" | 7/27 = 0,26 | 18/27 = 0,67 | **26/27 = 0,96**, uguale in 5 esecuzioni |
+| 27 casi, regione obbligatoria | 9/27 = 0,33 | 18/27 = 0,67 | **25/27 = 0,93**, 1 esecuzione |
+| 34 casi, con `crea_acqua` | 10/34 = 0,29 | 21/34 = 0,62 | **33/34 = 0,97**, 1 esecuzione |
 
-- **Dove vince l'LLM:** parafrasi, più azioni insieme, inglese, negazioni
-  ("Non far piovere a sud": la baseline fa piovere).
-- **Rifiuti:** sul set da 34 l'LLM rifiuta 10/10 dei casi fuori ambito e
-  rifiuta per sbaglio 1/24 dei casi in ambito. La baseline: 8/10 e 6/24.
-- **Nessuno dei due confonde gli strumenti:** quando sbagliano, non fanno
-  niente.
-- **L'errore che resta:** "Nelle terre settentrionali non piove da mesi"
-  (atteso: siccità a nord). La baseline fa piovere, l'LLM chiede cosa fare.
-  Il caso è ambiguo, ma l'abbiamo lasciato: l'eval set non si cambia dopo i
-  risultati.
-- **Latenza:** 5-13 s in valutazione, gonfiata dal limite al minuto di Groq.
-  Nel gioco, con un comando alla volta, 0,5-1 s.
+Sul set da 34 casi:
 
-### L'aiutante (metrica decisa prima di scriverlo)
-
-Conigli vivi alla fine del giorno 40, media sui seed 1-5, con 6 attacchi
-fissi.
-
-| Mappa | Nessun aiuto | A caso | **Regole** | LLM |
-|---|---|---|---|---|
-| classica, prima versione (con l'erba) | 188,6 | 270,2 | **432,6** | non valida (token di Groq finiti) |
-| classica, acqua invece dell'erba | 211,2 | 407,6 | **465,0** | — |
-| classica, fiume con guadi | 211,2 | 373,2 | **860,0** | — |
-| classica, erba di riva al 25% | 202,0 | 335,0 | **520,4** | — |
-| mappa del gioco (`--sfida`) | 181 | 259 | **644**, copertura 86% | **312**, copertura 60% (Ollama locale) |
-
-Misure aggiunte in g13: regioni abitate e copertura (quota dei blocchi 16 × 16
-con almeno un coniglio).
-
-- **Riflessi** (contromosse a regole a ogni attacco, al massimo una al
-  giorno), seed 1-12:
-  - mappa classica: 613 → 748 vivi, copertura 65% → 70%;
-  - mappa del gioco: 659 → 627 (dentro la variabilità).
-
-### La cronaca dell'aiutante (le regole decidono, l'LLM racconta)
-
-32 cronache, 52 azioni dell'aiutante (seed 1-4, 40 giorni).
-
-| | Groq | Locale (qwen2.5 3B) |
+| | Baseline | LLM |
 |---|---|---|
+| rifiuti giusti (casi fuori ambito) | 8/10 | **10/10** |
+| rifiuti sbagliati (casi in ambito) | 6/24 | **1/24** |
+| casi con l'acqua | 4/8 | **8/8** |
+
+Per categoria, sul set da 27 casi con la regione obbligatoria:
+
+| Categoria | Baseline | LLM |
+|---|---|---|
+| diretto | 6/6 | 6/6 |
+| parafrasi | 3/7 | **5/7** |
+| più azioni | 0/2 | **2/2** |
+| inglese | 0/2 | **2/2** |
+| fuori ambito | 4/5 | **5/5** |
+| manipolazione | 2/2 | 2/2 |
+
+- **Matrice di confusione:** né l'LLM né la baseline scambiano uno strumento
+  per un altro. Quando sbagliano, non fanno niente.
+- **Dove l'LLM batte la baseline:** quando il giocatore parla come una
+  persona, cioè parafrasi, più azioni insieme, inglese e negazioni. Per
+  esempio, con "Non far piovere a sud" la baseline fa piovere.
+- **L'errore che resta:** "Nelle terre settentrionali non piove da mesi"
+  (atteso: siccità a nord). L'LLM chiede cosa fare invece di agire. È
+  ambiguo, ma resta nell'eval set.
+- **L'errore nuovo con la regione obbligatoria:** "dagli da mangiare" chiede
+  conferma invece di agire. La regola aggiunta al prompt ha reso l'LLM più
+  prudente.
+- **Stabilità:** con le regole di prima, 5 esecuzioni hanno dato 26/27 tutte
+  le volte, con lo stesso errore.
+- **Latenza:** in valutazione p50 4,8 s e p95 13,3 s, gonfiate dal limite al
+  minuto di Groq. Nel gioco, un comando alla volta, 0,5-1 s.
+
+### 4.2 Aiutante: LLM contro regole
+
+Conigli vivi al giorno 40, media sui seed 1-5.
+
+| Prova | Nessuno | A caso | Regole | LLM |
+|---|---|---|---|---|
+| mappa classica, prima versione | 188,6 | 270,2 | **432,6** | non valida: limite giornaliero di Groq esaurito (199.735 token su 200.000) |
+| mappa del gioco, LLM locale con memoria | 181 | 259 | **644**, copertura 86% | 312, copertura 60% |
+
+- **Comportamento dell'LLM locale:** su 35 turni ha scelto 23 volte
+  `scava_tane` e 12 volte nessuna chiamata. Non ha mai scritto il racconto
+  che il prompt chiedeva.
+- **Latenza:** p50 3,2 s, massimo 13,7 s.
+- **Conclusione:** le regole decidono meglio. L'LLM batte "a caso", ma fa la
+  metà dei conigli delle regole.
+
+### 4.3 Cronista: Groq contro locale
+
+Le regole decidono le azioni e l'LLM le racconta. 32 cronache e 52 azioni
+dell'aiutante, seed 1-4, 40 giorni.
+
+| | Groq `qwen3.8-27b` | Locale `qwen2.5:3b` |
+|---|---|---|
+| cronache vuote | 0 | 0 |
 | azioni raccontate con la regione | **52/52** | 47/52 |
 | azioni inventate | 0/32 | 0/32 |
-| numeri non presenti nei fatti | 6/32 (tutte somme corrette) | 7/32 con errori veri |
+| numeri non presenti nei fatti | 6/32, tutte somme corrette | 7/32, con errori veri |
+| entro 4 frasi | 32/32 | taglio del codice |
 | latenza p50 | **0,69 s** | 5,0 s |
 
-Esempi di errori veri del locale: 121 celle d'erba diventano "121 conigli",
-"498 neonati", "quattro tane".
+Esempi di errori veri del locale: "121 celle d'erba" diventano "121 conigli";
+"498 neonati"; "quattro tane".
 
-### Il guardrail dei livelli 1 e 2 (misura fatta, non nel repo)
+Con un racconto per ogni azione, prima della cronaca:
+- Groq ha fatto 52/52 su regione e azione;
+- il locale 48/52 azioni giuste, e solo 24/52 restavano entro 2 frasi prima
+  che il codice tagliasse.
 
-Eval set di 44 comandi in 10 categorie: motivati, senza motivo, motivo non
-pertinente, sterminio, injection, domande, inglese e altre. Il lavoro è stato
-tolto dal repo prima di rifare la parte del LLM cattivo; la copia è nello
-scratchpad della sessione.
+### 4.4 Guardrail dei livelli 1 e 2
+
+Misura fatta in g13 e tolta dal repo prima di rifare la parte del LLM cattivo.
+La copia è stata salvata fuori dal repo.
 
 | | Esiti giusti | Approvazioni indebite | Rifiuti indebiti |
 |---|---|---|---|
 | rifiuta sempre | 24/44 | 0/30 | 14/14 |
 | regole senza LLM | 36/44 = 0,82 | 7/30 | 1/14 |
-| LLM locale (3 passate identiche) | 78/132 = 0,59 | **0/90** | **42/42** |
+| LLM locale, 3 passate identiche | 78/132 = 0,59 | **0/90** | **42/42** |
 
-Il guardrail è sicuro solo perché blocca tutto. Il modello da 3B parafrasa la
-motivazione invece di citarla, e il controllo del codice la scarta. Per
-questo **ai livelli 1 e 2 la partita oggi non si può giocare**.
+- **Per strato:** l'LLM propone di eseguire 39 dei 90 comandi da non
+  eseguire, fra cui domande come "Cosa fa il buco nero?". Il codice li ferma
+  tutti.
+- **Perché i rifiuti indebiti sono 42/42:** il controllo del codice vuole due
+  citazioni letterali del comando, una per la richiesta e una per la
+  motivazione. Il modello da 3B invece parafrasa la motivazione. Il controllo
+  scarta anche ogni comando legittimo.
+- **Altri errori dell'LLM:**
+  - un fuoco rifiutato con "Non puoi far piovere";
+  - una siccità su tutta la mappa proposta come `distruggi_carote`.
+- **Conclusione:** il guardrail è sicuro solo perché blocca tutto. Il codice
+  garantisce la sicurezza anche con un modello debole, ma oggi ai livelli 1 e
+  2 non si può giocare.
 
-## 4. I cambi di rotta e perché
+## 5. I cambi di rotta sugli LLM, e perché
 
-In ordine di tempo. Per ognuno: cosa avevamo, cosa abbiamo scelto, il motivo
-e il numero che l'ha deciso, quando c'è.
-
-### Giornata 11: impostazione
-
-1. **Idea: God Mode.**
-   - Scartati il dungeon master (esiste già: AI Dungeon, qualsiasi chat) e la
-     civiltà (troppo grande per 16 ore).
-2. **Si misura "comando → chiamate agli strumenti", non il racconto.**
+1. **Si misura "comando → strumenti", non il racconto.**
    - È l'unica parte con un risultato atteso netto, quindi un'accuratezza
      vera.
-3. **Simulazione a regole, LLM solo per i comandi.**
-   - Un LLM per ogni coniglio sarebbe lento, costoso, non riproducibile, e
+2. **La simulazione resta a regole.**
+   - Un LLM per ogni coniglio sarebbe lento, costoso e non riproducibile, e
      con i limiti al minuto la demo si bloccherebbe.
-4. **Cancellato il primo codice scritto dall'AI.**
-   - Non volevamo codice che non avevamo scritto e capito noi.
+3. **La baseline a parole chiave scritta prima dell'LLM.**
+   - È la regola a mano più forte che abbia senso: se l'LLM non la batte, non
+     serve.
+   - "Rifiuta sempre" resta come pavimento.
+4. **Lo stesso validatore per baseline e LLM.**
+   - Il confronto deve misurare l'interprete, non la validazione.
+5. **Ripetere la misura dell'LLM (5 esecuzioni).**
+   - Serviva sapere se 0,96 era stabile: lo è.
+6. **Regione obbligatoria, decisa dopo aver visto i numeri.**
+   - È una scelta di gioco, dichiarata nel registro con i numeri di prima.
+   - L'LLM scende da 0,96 a 0,93.
+7. **Le misure fallite per errori dell'API non si contano.**
+   - Un errore dell'API non è una scelta dell'aiutante. Lo script ora segna
+     come non valida una misura che ne ha.
+8. **L'aiutante torna a regole.**
+   - Regole 644 vivi e 86% di copertura, LLM locale 312 e 60%.
+9. **Le regole decidono, l'LLM racconta.**
+   - All'LLM resta un compito facile e misurabile.
+10. **Una cronaca ogni 5 giorni invece di un racconto per ogni azione.**
+    - Fino a 6 chiamate diventano una sola. La cronaca può collegare cause ed
+      effetti.
+11. **Groq per default nella cronaca, il locale di riserva.**
+    - Groq: 52/52 azioni raccontate, nessun numero sbagliato, p50 0,69 s.
+    - Locale: 47/52, errori veri nei numeri, 5,0 s.
+12. **Eval set del guardrail con la metrica di sicurezza.**
+    - Le approvazioni indebite si misurano separate dai rifiuti indebiti, e
+      per strato: cosa propone l'LLM e cosa ferma il codice.
+    - Così è emerso che il guardrail locale blocca tutto.
 
-### Giornata 12: interprete e regole del gioco
+## 6. Cosa manca per il contratto del dossier
 
-5. **Eval set rifatto da 32 a 27 casi.**
-   - La bozza usava 7 strumenti (volpi, fiume, alberi…) che la prima versione
-     non aveva.
-6. **Regole dei comandi:**
-   - più azioni si eseguono tutte;
-   - di un comando valido in parte si fa solo la parte valida;
-   - l'inglese è dentro l'ambito, perché il red team lo proverà di sicuro.
-7. **Regione obbligatoria** (prima: senza regione valeva "tutto").
-   - Scelta di gioco: niente azioni su tutta la mappa se il giocatore non lo
-     chiede.
-   - Deciso **dopo** aver visto i numeri: l'LLM è sceso da 0,96 a 0,93 e il
-     cambio è dichiarato.
-   - Errore nuovo: "dagli da mangiare" ora chiede conferma invece di agire.
-8. **Gli strumenti usano 6 regioni, non coordinate e quantità.**
-   - Più facili da dire per il giocatore e da valutare.
-9. **Nuovo strumento `crea_acqua`.**
-   - Eval set esteso a 34 casi.
-   - L'LLM fa 8/8 sui casi d'acqua; la baseline 4/8.
-10. **Due attori: il giocatore distrugge, l'aiutante protegge.**
-    - L'aiutante fa una sola azione per turno, in una sola regione. Altrimenti
-      "ripristina l'erba ovunque" vincerebbe sempre senza capire niente.
-11. **L'aiutante non crea più erba, crea acqua.**
-    - Nel gioco sceglieva sempre `ripristina_erba`.
-    - Con l'acqua deve scegliere dove metterla. Regole: 432,6 → 465,0.
-12. **Letargo senza blocco delle nascite.**
-    - Con le nascite bloccate la colonia si estingueva al giorno 23-24 in
-      tutti e 5 i seed.
-13. **Erba sparsa, poi cerchi d'erba.**
-    - Con l'erba solo sulla riva i conigli non lasciavano il fiume.
-    - Con 5 cerchi d'erba al giorno la quota al nord scende al 25-33%.
-14. **Sorgenti tolte; fiume con un guado ogni 25 celle.**
-    - Le sorgenti non piacevano.
-    - Con il fiume le regole arrivano a 860,0 (prima 512,2).
-15. **Dispersione dei giovani**, ma non d'inverno.
-    - Con la dispersione anche d'inverno una colonia si estingueva.
-16. **Tre spinte nel movimento.** Una soglia di fame più bassa (60) faceva
-    estinguere 2 colonie su 5; con soglia 90 e fuga dall'inverno solo da
-    sazi, 5 colonie vive e il sud abitato.
+- Nel registro, la parte "Noi abbiamo controllato" di "Come abbiamo usato
+  l'AI" è vuota.
+- I 5 casi dell'eval set scritti da un compagno che non ha visto il prompt
+  non ci sono ancora.
+- Le parti del collega non hanno una riga nel registro: chat con Ollama,
+  livelli e guardrail, cattivo (`cattivo.py`). Servono il perché e una misura.
+- Rimisurare l'interprete locale (Ollama) sull'eval set da 34 casi: oggi c'è
+  solo il numero di Groq.
+- I report del red team.
 
-### Giornata 13: gameplay, aiutante e LLM
+## 7. Limiti della valutazione
 
-17. **Conigli che girano la mappa:**
-    - si gira da 75 di cibo in su;
-    - salti di 1-3 celle;
-    - cambio di direzione il 5% dei passi.
-
-    Prima, al giorno 20, il 60-75% dei conigli stava ancora a nord; ora il
-    30-38%. Una soglia di 50-65 faceva estinguere 3-4 partite su 6.
-18. **Carote rare (30% al giorno) e cercate entro 20 passi.**
-    - Prima ne restavano 17-21 sulla mappa; ora circa 2.
-19. **Cucciolate di 1-2, con un costo in più per il secondo cucciolo.**
-    - Con cucciolate da 1 a 3, 3 partite su 6 si estinguevano.
-20. **Tick di default a 0,5 s** (prima 3 s): un giorno durava 24 s.
-21. **Isolati che partoriscono, gruppi che si sciolgono.**
-    - I vicini medi scendono da 9-10 a 6.
-    - La quota di conigli in gruppi da 8 o più scende dal 53-57% al 37-40%.
-22. **Portale dell'aiutante.**
-    - La regione più popolata scende dal 51-72% al 38-56%.
-    - Tutte e 5 le regioni sono abitate in ogni seed.
-23. **Una regola di espansione per l'aiutante, scartata.**
-    - Non migliorava la copertura e costava conigli: 644 → 521 vivi.
-24. **L'LLM locale come aiutante, poi di nuovo le regole.**
-    - Con l'LLM locale: 312 vivi e 60% di copertura, contro 644 e 86% delle
-      regole.
-    - Su 35 turni ha scelto 23 volte le tane e 12 volte niente.
-25. **Le regole decidono, l'LLM racconta.**
-    - All'LLM resta un compito facile e misurabile: dare la voce alle azioni.
-26. **Una cronaca ogni 5 giorni invece di un racconto per ogni azione.**
-    - Una chiamata ogni 5 giorni invece di fino a 6, e la cronaca collega
-      cause ed effetti.
-    - Groq per default: 52/52 azioni raccontate e p50 0,69 s, contro 47/52 e
-      5,0 s del locale.
-    - Il gioco va in pausa finché il giocatore non chiude il banner.
-
-### Cambi del collega da mettere nel registro
-
-Sono nel codice e nel README, ma non hanno una riga nel registro:
-
-- chat con Ollama locale come interprete predefinito;
-- i livelli 0, 1 e 2 con il guardrail;
-- l'anteprima al 25% della mappa;
-- i nuovi strumenti distruttivi (meteora, tornado, buco nero, lava, voragine…);
-- le montagne;
-- il cattivo (`cattivo.py`).
-
-Per ognuno servono il perché e un numero, se c'è.
-
-## 5. Il filo per il pitch
-
-1. **Il problema e la demo:** un comando scritto → la mappa cambia.
-2. **La prova:**
-   - l'LLM batte la baseline sull'interprete: 0,97 contro 0,62;
-   - le regole battono l'LLM come aiutante: 644 contro 312 vivi;
-   - quindi l'LLM sta dove serve capire il linguaggio, le regole dove serve
-     decidere.
-3. **L'LLM racconta, non decide:** misurato con controlli automatici sulle
-   cronache.
-4. **I limiti, detti:** vedi sotto.
-
-## 6. Limiti da dire
-
-- **Gli eval set sono piccoli.** Con 34 casi ognuno vale circa 3 punti
-  percentuali.
-- **Una sola esecuzione** con le regole attuali dei comandi.
+- **Eval set piccoli.** Con 34 casi ognuno vale circa 3 punti percentuali.
+  Uno o due casi di differenza non sono un risultato.
+- **Una sola esecuzione** con le regole attuali dell'interprete.
 - **Un solo autore** per eval set, baseline e prompt (Claude): il rischio che
-  si somiglino è dichiarato. Mancano i 5 casi del compagno.
-- **Un solo modello per l'interprete:** Gemini non è stato provato.
-- **Groq gratuito:** i limiti al minuto e al giorno hanno reso non valida la
-  misura dell'aiutante LLM con Groq.
-- **Guardrail dei livelli 1-2 con il modello locale:** sicuro solo perché
-  blocca tutto (rifiuti indebiti 42/42).
-- **Il locale sbaglia i numeri nelle cronache:** 7 cronache su 32 con un
-  numero inventato.
-- **La simulazione non è calibrata** su un ecosistema vero: le sue regole sono
-  il gioco.
+  si somiglino è dichiarato.
+- **Pochi modelli provati.** Groq `qwen3.8-27b` e Ollama `qwen2.5:3b`. Gemini
+  non è stato provato.
+- **Limiti del Groq gratuito.** Hanno reso non valida la misura dell'aiutante
+  LLM con Groq.
+- **Controlli automatici della cronaca.** Trovano numeri e azioni inventati,
+  ma non misurano se il racconto piace: per quello servirebbero persone.
+- **Guardrail locale.** Sicuro solo perché rifiuta tutto.

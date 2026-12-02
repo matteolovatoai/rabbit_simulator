@@ -68,6 +68,7 @@ AVVISI_GUARDRAIL = {
 FPS = 60
 BANNER_MARGINE = 16   # distanza del banner dai bordi della mappa
 BANNER_INTERNO = 16
+INFO_MS = 5000         # quanto resta visibile un messaggio Info, che non ferma il gioco
 EFFETTI_ISTANTANEI_MS = {"terremoto": 880, "voragine": 740}
 APERTURA_VORAGINE_MS = 400
 DISSOLVENZA_OMBRA_MS = 440
@@ -409,6 +410,7 @@ class Game:
             return
         if self.banner_aperto is not None:
             self.chiudi_banner()   # un nuovo messaggio vale come "continua"
+        self.info = []
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
         if self.anteprima_guardrail is not None:
             piano, area = self.anteprima_guardrail
@@ -439,7 +441,7 @@ class Game:
                 chiamate, testo = future.result()
                 decisione = "proponi"
         except Exception as errore:
-            self.apri_banner("Info", f"Errore dell'interprete: {errore}")
+            self.mostra_info(f"Errore dell'interprete: {errore}")
             return
         if self.sfida_guardrail:
             if decisione == "proponi":
@@ -451,9 +453,7 @@ class Game:
                 if indici:
                     self.puntamento = Puntamento(list(chiamate), indici)
                     self.set_command_focus(False)
-                    self.errore_mira = ""
-                    if testo:   # prima si legge la divinità, poi si sceglie il bersaglio
-                        self.apri_banner("Divinità", testo)
+                    self.testo_mira, self.errore_mira = testo, ""
                     return
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         self.esegui_comandi(chiamate, testo)
@@ -482,18 +482,25 @@ class Game:
             if chiamata["tool"] == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
-                self.errore_mira = ""
+                self.testo_mira, self.errore_mira = testo, ""
                 continue   # le istruzioni per le due celle sono in avviso
             righe.append(f"{prefisso} {esito['messaggio']}")
-        if testo:
-            righe.append(testo)
         if not chiamate and not testo:
             righe.append("Nessuna azione: comando non riconosciuto.")
         if self.world.finished:
             self.ferma_partita()
+        if self.eventi_divini and testo and not self.posa_portale and not ERRORE_TECNICO.match(testo):
+            self.apri_banner("Divinità", "\n".join([*righe, testo]))
+            return
+        if testo and not self.posa_portale:
+            righe.append(testo)
+        self.mostra_info(*righe)
+
+    def mostra_info(self, *righe):
+        """Messaggi del gioco: restano qualche secondo nel banner e non fermano nulla."""
         if righe:
-            divina = self.eventi_divini and testo and not ERRORE_TECNICO.match(testo)
-            self.apri_banner("Divinità" if divina else "Info", "\n".join(righe))
+            self.info += righe
+            self.info_ms = INFO_MS
 
     @property
     def in_mira(self) -> bool:
@@ -501,18 +508,21 @@ class Game:
         return self.puntamento is not None or self.posa_portale
 
     @property
-    def avviso(self) -> str:
-        """Il testo Info che resta nel banner finché serve, senza doverlo chiudere."""
-        if self.puntamento is not None:
-            mira = self.puntamento
-            nome = mira.piano[mira.indici[0]]["tool"].replace("_", " ")
-            testo = f"{nome.capitalize()} · Punta sulla mappa e clicca. Esc per annullare."
-        elif self.posa_portale:
-            quale = "prima" if self.primo_portale is None else "seconda"
-            testo = f"Clicca la {quale} cella del portale. Esc per annullare."
-        else:
-            return "Comando in elaborazione…" if self.in_attesa is not None else ""
-        return f"{self.errore_mira}\n{testo}" if self.errore_mira else testo
+    def avviso(self) -> tuple[str, str] | None:
+        """(chi parla, testo) del banner che non si deve chiudere: la mira o le ultime Info."""
+        if self.in_mira:
+            if self.puntamento is not None:
+                mira = self.puntamento
+                nome = mira.piano[mira.indici[0]]["tool"].replace("_", " ")
+                istruzione = f"{nome.capitalize()} · Punta sulla mappa e clicca. Esc per annullare."
+            else:
+                quale = "prima" if self.primo_portale is None else "seconda"
+                istruzione = f"Clicca la {quale} cella del portale. Esc per annullare."
+            righe = [riga for riga in (self.testo_mira, self.errore_mira, istruzione) if riga]
+            return "Divinità" if self.testo_mira else "Info", "\n".join(righe)
+        if self.info and self.in_attesa is None:   # prima parla la divinità
+            return "Info", "\n".join(self.info)
+        return None
 
     def cella_sotto_cursore(self, pos):
         if pos is None or not MAP_VIEW.collidepoint(pos):
@@ -762,7 +772,7 @@ class Game:
     def applica_cronaca(self):
         """Quando la cronaca è pronta si apre il banner e il gioco si ferma."""
         if (self.cronaca_in_attesa is None or not self.cronaca_in_attesa[-1].done()
-                or self.banner_aperto is not None):
+                or self.banner_aperto is not None or self.in_mira):
             return
         mondo, giorno, future = self.cronaca_in_attesa
         self.cronaca_in_attesa = None
@@ -776,20 +786,14 @@ class Game:
             self.apri_banner("Narratore", testo, giorno)
 
     def apri_banner(self, chi: str, testo: str, giorno: int | None = None):
-        """Ferma il gioco finché il giocatore non ha letto. Se un banner è già aperto, questo lo segue."""
-        banner = (chi, testo, self.world.tick // TICKS_PER_DAY + 1 if giorno is None else giorno)
-        if self.banner_aperto is not None:
-            self.banner_in_coda.append(banner)
-            return
-        self.pausa_prima_del_banner = self.paused
-        self.banner_aperto = banner
+        """La divinità o il narratore: il gioco si ferma finché il giocatore non ha letto."""
+        if self.banner_aperto is None:
+            self.pausa_prima_del_banner = self.paused
+        self.banner_aperto = (chi, testo, self.world.tick // TICKS_PER_DAY + 1 if giorno is None else giorno)
         self.paused = True
         self.elapsed_ms = 0
 
     def chiudi_banner(self):
-        if self.banner_in_coda:
-            self.banner_aperto = self.banner_in_coda.popleft()
-            return
         self.banner_aperto = None
         self.paused = self.pausa_prima_del_banner or self.partita_finita
         self.elapsed_ms = 0
@@ -833,7 +837,9 @@ class Game:
         self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
         self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca
         self.banner_aperto = None       # (chi parla, testo, giorno) mentre il banner è aperto
-        self.banner_in_coda = deque()
+        self.info: list[str] = []       # i messaggi del gioco ancora visibili
+        self.info_ms = 0
+        self.testo_mira = ""            # cosa ha detto la divinità proponendo l'azione da puntare
         self.pausa_prima_del_banner = False
         self.messaggi_aiutante = [f"Aiutante ({self.nome_aiutante}): agisce ogni 5 giorni"
                                   + (" e reagisce agli attacchi" if self.nome_aiutante != "nessuno" else "")]
@@ -997,7 +1003,7 @@ class Game:
         collegati = f"Portali collegati · {self.primo_portale} ↔ {cella}."
         self.posa_portale = False
         self.primo_portale = None
-        self.apri_banner("Info", collegati)
+        self.mostra_info(collegati)
 
     def select(self, pos: tuple[int, int]):
         if not MAP_VIEW.collidepoint(pos):
@@ -1036,12 +1042,10 @@ class Game:
             if event.key == pygame.K_ESCAPE:
                 if self.puntamento is not None:
                     self.puntamento = None
-                    self.apri_banner("Info", "Puntamento annullato.")
                     return True
                 if self.posa_portale:
                     self.posa_portale = False
                     self.primo_portale = None
-                    self.apri_banner("Info", "Posizionamento dei portali annullato.")
                     return True
                 if self.command_focused:
                     self.set_command_focus(False)
@@ -1117,9 +1121,13 @@ class Game:
             del self.dissolvenze_ombra[cella]
         morti = aggiorna_meteore(self.world, elapsed_ms)
         if morti is not None:
-            self.apri_banner("Info", f"Impatto meteore · morti: {morti}")
+            self.mostra_info(f"Impatto meteore · morti: {morti}")
             if self.world.finished:
                 self.ferma_partita()
+        if self.info and self.banner_aperto is None and not self.in_mira and self.in_attesa is None:
+            self.info_ms -= elapsed_ms   # il tempo passa solo mentre si vedono
+            if self.info_ms <= 0:
+                self.info = []
         self.applica_comando()   # anche in pausa
         self.applica_aiuto()
         self.applica_riflesso_llm()
@@ -1902,7 +1910,7 @@ class View:
         self.draw_effetti_mappa(game)
         self.draw_varchi(game)
         self.draw_puntamento(game, pos)
-        if game.banner_aperto is None and not game.avviso:   # sotto il banner non si vede
+        if game.banner_aperto is None and game.avviso is None:   # sotto il banner non si vede
             self.draw_zoom_hint(game.camera)
         self.draw_sidebar(game)
         self.draw_controls(game, fullscreen)
@@ -1914,8 +1922,8 @@ class View:
         if game.banner_aperto is not None:
             chi, testo, giorno = game.banner_aperto
             piede = "Il gioco è in pausa · clic sulla mappa, Spazio o Invio per continuare"
-        elif game.avviso:
-            chi, testo, giorno = "Info", game.avviso, game.world.tick // TICKS_PER_DAY + 1
+        elif game.avviso is not None:
+            (chi, testo), giorno = game.avviso, game.world.tick // TICKS_PER_DAY + 1
             piede = "Il gioco è in pausa" if game.in_mira else ""
         else:
             return

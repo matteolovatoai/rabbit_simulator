@@ -1,13 +1,13 @@
 """Misura della cronaca dell'aiutante: le regole decidono, un LLM racconta.
 
 Sulla mappa della sfida, seed 1-4, 40 giorni con gli attacchi di
-valuta_aiutante.py e i riflessi: a ogni turno dell'aiutante (ogni 5 giorni) il
-Cronista raccoglie i fatti (attacchi, riflessi, azione del turno con il motivo,
+valuta_aiutante.py: a ogni turno dell'aiutante (ogni 5 giorni) il
+Cronista raccoglie i fatti (attacchi, azione del turno con il motivo,
 come è cambiata la colonia) e l'LLM scrive la cronaca (aiutante.cronaca).
 Controlli automatici su ogni cronaca:
 
 - vuota: l'LLM non ha risposto o ha scritto niente;
-- azioni raccontate: quante delle azioni dell'aiutante (turno e riflessi) la
+- azioni raccontate: quante delle azioni dell'aiutante (del turno) la
   cronaca nomina con la loro regione;
 - azione inventata: nomina un'azione dell'aiutante (fiume, pioggia, concime,
   tane, letargo, portale) che nei fatti non c'è;
@@ -50,10 +50,6 @@ def fatti_delle_cronache(seed):
             attacco = ATTACCHI[giorno]
             regione = aiutante.regione_colpita(world, attacco)
             cronista.comando(attacco, regione, esegui(world, attacco)["messaggio"])
-            for chiamata in aiutante.riflesso(world, attacco, regione):
-                esito = esegui(world, chiamata, STRUMENTI_AIUTANTE)
-                cronista.azione("Riflesso dell'aiutante", chiamata, aiutante.riflesso.motivo, esito["messaggio"])
-                azioni.append(chiamata)
         world.step()
         if aiutante.e_il_turno(world):
             for chiamata in aiutante.regole(world):

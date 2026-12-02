@@ -96,8 +96,10 @@ Solo quelle che hanno cambiato cosa fanno gli LLM.
   - 1 e 2: serve una motivazione sull'equilibrio, controllata dal guardrail.
   - 2: se un piano tocca il 25% della mappa o più, il gioco chiede una
     seconda conferma.
-- **Riflessi a regole.** A ogni attacco l'aiutante risponde subito con una
-  contromossa, al massimo una al giorno. Non c'è un LLM.
+- **Riflessi a regole, poi tolti.** Per un periodo, a ogni attacco l'aiutante
+  rispondeva subito con una contromossa a regole, senza LLM. Li abbiamo tolti
+  perché rendevano il gioco ingiocabile: ora i conigli li salva solo
+  l'aiutante, nei suoi turni.
 - **Cronaca.** Ogni 5 giorni un banner racconta cosa è successo, e il gioco
   resta in pausa finché il giocatore non lo chiude.
 - **Gameplay dei conigli** (movimento, carote, cucciolate, stagioni, tane,

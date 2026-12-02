@@ -429,8 +429,6 @@ class Game:
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
             if esito["eseguita"] and chiamata["tool"] != "portale":
                 self.cronista.comando(chiamata, colpita, esito["messaggio"])
-            if esito["eseguita"] and colpita is not None:
-                self.reagisci(chiamata, colpita)
             if chiamata["tool"] == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
@@ -536,31 +534,6 @@ class Game:
             area = None
         return aiutante.regione_colpita(self.world, chiamata, area)
 
-    def reagisci(self, attacco, regione: str):
-        """Il riflesso dell'aiutante: una contromossa subito, al massimo una al giorno."""
-        if self.world.finished:
-            return
-        giorno = self.world.tick // TICKS_PER_DAY + 1
-        nome = attacco["tool"]
-        if self.world.tick < self.riflesso_pronto_dal:
-            rimasti = self.riflesso_pronto_dal - self.world.tick
-            self.messaggi_aiutante = [f"Aiutante, giorno {giorno}: niente riflesso contro {nome}, "
-                                      f"in ricarica ({rimasti} tick)."]
-            self.versione_aiutante += 1
-            return
-        chiamate = aiutante.riflesso(self.world, attacco, regione)
-        if not chiamate:
-            return
-        accaduto = f"Attacco del giocatore: {nome} a {regione}."
-        esito = esegui(self.world, chiamate[0], STRUMENTI_AIUTANTE)
-        effetto = esito["messaggio"] if esito["eseguita"] else f"rifiutato: {esito['messaggio']}"
-        if esito["eseguita"]:
-            self.riflesso_pronto_dal = self.world.tick + aiutante.RICARICA_RIFLESSO
-        self.memoria.registra(self.world, accaduto, chiamate[0], effetto, "riflesso")
-        self.mostra_aiutante(f"Aiutante, giorno {giorno}: riflesso contro {nome} a {regione}.", effetto)
-        if esito["eseguita"]:
-            self.cronista.azione("Riflesso dell'aiutante", chiamate[0], aiutante.riflesso.motivo, effetto)
-
     def esegui_aiuto(self, giorno: int, accaduto: str, chiamate, testo: str):
         """Applica l'azione dell'aiutante, la scrive nella sua memoria e mostra
         il racconto (con l'LLM) e l'effetto."""
@@ -642,7 +615,6 @@ class Game:
         self.memoria = aiutante.Memoria()
         self.aiuto_in_attesa = None    # una risposta della partita di prima non conta più
         self.turno_in_ritardo = False
-        self.riflesso_pronto_dal = 0   # passo da cui l'aiutante può di nuovo reagire a un attacco
         self.versione_aiutante = 0
         self.cronista = aiutante.Cronista(self.world)   # i fatti per la prossima cronaca
         self.cronaca_in_attesa = None   # (mondo, giorno, future) mentre l'LLM scrive la cronaca

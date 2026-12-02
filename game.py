@@ -10,7 +10,7 @@ from secrets import randbits
 import pygame
 
 import aiutante
-from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, celle_di, collega_portali, esegui,
+from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, collega_portali, esegui,
                     esegui_comando_divino, prato_umido_attivo, valida_cella_portale)
 from strumenti import LIVELLI_SFIDA, STRUMENTI_AIUTANTE
 from world import (
@@ -1010,8 +1010,6 @@ class View:
         self.meteore_animazioni: dict[ImpattoMeteora, int] = {}
         self.lato_effetti = 0
         self.effetti_ridimensionati: dict[tuple[str, int, int], pygame.Surface] = {}
-        self.warning_region = None
-        self.warning_surface = None
         self.ombra_world: World | None = None
         self.ombra_key = None
         self.ombra_celle = pygame.Surface((MAP_SIZE, MAP_SIZE), pygame.SRCALPHA)
@@ -1107,31 +1105,15 @@ class View:
                 self.map_surface.fill((150, 170, 195), special_flags=pygame.BLEND_RGB_MULT)
             self.map_world, self.map_state = world, state
             self.zoom_key = None
-        if world.epidemic_region is not None:
-            if world.epidemic_region != self.warning_region:
-                self.warning_region = world.epidemic_region
-                self.warning_surface = pygame.Surface(self.map_surface.get_size(), pygame.SRCALPHA)
-                for x, y in celle_di(self.warning_region, world.width):
-                    self.warning_surface.fill((249, 148, 77, 65), (x * CELL, y * CELL, CELL, CELL))
-        elif self.warning_region is not None:
-            self.warning_region = self.warning_surface = None
         if camera.zoom == ZOOM_MIN:
             self.screen.blit(self.map_surface, MAP_ORIGIN)
-            if world.epidemic_region is not None:
-                self.screen.blit(self.warning_surface, MAP_ORIGIN)
             return
         source = camera.area_mappa_visibile()
-        key = (state, camera.zoom, tuple(source),
-               id(self.warning_surface) if world.epidemic_region is not None else None)
+        key = (state, camera.zoom, tuple(source))
         if self.zoom_key != key:
             self.zoom_surface = pygame.transform.scale(
                 self.map_surface.subsurface(source), MAP_VIEW.size
             )
-            if world.epidemic_region is not None:
-                warning = pygame.transform.scale(
-                    self.warning_surface.subsurface(source), MAP_VIEW.size
-                )
-                self.zoom_surface.blit(warning, (0, 0))
             self.zoom_key = key
         self.screen.blit(self.zoom_surface, MAP_VIEW.topleft)
 
@@ -1503,12 +1485,6 @@ class View:
             unit = "giorno" if world.days_until_season == 1 else "giorni"
             self.text(world.season, (x, 268), SEASON_COLORS[world.season], self.body)
             self.text(f"{world.next_season} tra {world.days_until_season} {unit}", (x, 293), TEXT, self.small)
-        if world.epidemic_region is not None:
-            self.text(f"Epidemia domani · {world.epidemic_region.capitalize()}",
-                      (x, 315), WARNING, self.small)
-        elif world.last_epidemic is not None and world.last_epidemic[0] == world.day:
-            _, region, count = world.last_epidemic
-            self.text(f"Epidemia a {region} · morti: {count}", (x, 315), WARNING, self.small)
         if game.sfida_guardrail:
             livello = game.livello_guardrail
             etichetta = f"Livello {livello}" if livello else "Poteri liberi"

@@ -788,27 +788,6 @@ class WorldTests(unittest.TestCase):
         self.assertIs(world.tiles[10][64], Terrain.WATER)
         self.assertIs(world.tiles[64][64], Terrain.WATER)
 
-    def test_survival_epidemic_warns_one_day_before_affecting_only_the_target_region(self):
-        world = World(survival=True)
-        for day in (6, 26):
-            with self.subTest(day=day):
-                world.tick = day * 8 - 1
-                north = world.new_rabbit(60, 10)
-                north_neighbor = world.new_rabbit(66, 10)
-                center = world.new_rabbit(60, 55)
-                world.rabbits = [north, north_neighbor, center]
-                with (patch.object(world.rng, "random", return_value=0.2),
-                      patch.object(world, "daytime_actions")):
-                    world.step()
-                    self.assertEqual(world.epidemic_region, "nord")
-                    self.assertEqual(world.rabbits, [north, north_neighbor, center])
-                    for _ in range(8):
-                        world.step()
-                    self.assertIsNone(world.epidemic_region)
-                    self.assertEqual(world.last_epidemic, (day + 1, "nord", 2))
-                    self.assertEqual(world.rabbits, [center])
-        self.assertEqual(world.deaths[DeathCause.EPIDEMIC], 4)
-
     def test_reproducible_runs_and_unique_occupation(self):
         for seed in (1, 42, 123):
             first, second = World(seed), World(seed)
@@ -1906,8 +1885,7 @@ import json
 import aiutante, azioni, world as W
 from azioni import esegui
 from strumenti import STRUMENTI_AIUTANTE
-out = {"lato": W.MAP_SIZE, "montagne": W.MOUNTAIN_SIZE, "rinforzo": azioni.RINFORZO_ERBA,
-       "riva": azioni.PROBABILITA_RIVA}
+out = {"lato": W.MAP_SIZE, "montagne": W.MOUNTAIN_SIZE, "riva": azioni.PROBABILITA_RIVA}
 w = W.World(1, survival=True)
 out["dentro"] = all(x + W.MOUNTAIN_SIZE[0] <= W.MAP_SIZE and y + W.MOUNTAIN_SIZE[1] <= W.MAP_SIZE
                     for x, y in W.MOUNTAIN_ORIGINS)
@@ -1936,7 +1914,7 @@ class MappaPiccolaTests(unittest.TestCase):
         self.assertTrue(out["dentro"])                       # le montagne stanno nella mappa
         self.assertTrue(out["partenza"])                     # i conigli partono nella radura
         self.assertEqual(out["acqua"], 73)                   # il laghetto è un quarto (297 a 128)
-        self.assertEqual((out["rinforzo"], out["riva"]), (3, 0.75))
+        self.assertEqual(out["riva"], 0.25)                  # l'erba non è più triplicata
         self.assertGreater(out["vivi_g30"], 0)               # con l'aiutante a regole la colonia c'è ancora
 
 

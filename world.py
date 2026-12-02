@@ -92,8 +92,6 @@ WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna norm
 SEASON_DAYS = 15
 SEASONS = ("Autunno", "Inverno", "Primavera", "Estate")
 SEASON_GROWTH = (1.0, 0.2, 2.0, 1.75)
-EPIDEMIC_FIRST_DAY = 7      # giorno del mondo, contando da zero
-EPIDEMIC_INTERVAL = 20
 METEORA_VOLO_MS = 900
 HUNGER_PER_DAY = 10          # cibo consumato alla fine di ogni giorno
 WINTER_HUNGER_PER_DAY = 30   # d'inverno, nella regione del coniglio
@@ -275,8 +273,6 @@ class World:
     ultima_ondata: tuple[int, str, int] | None = field(init=False, default=None)
     ultimo_effetto_epidemia: str = field(init=False, default="letale")
     last_restore_day: int | None = field(init=False, default=None)
-    epidemic_region: str | None = field(init=False, default=None)
-    last_epidemic: tuple[int, str, int] | None = field(init=False, default=None)
     next_id: int = field(init=False, default=1, repr=False)
 
     def __post_init__(self):
@@ -342,10 +338,6 @@ class World:
     @property
     def day(self) -> int:
         return self.tick // TICKS_PER_DAY
-
-    @property
-    def epidemic_day(self) -> int:
-        return (self.day - EPIDEMIC_FIRST_DAY) % EPIDEMIC_INTERVAL
 
     @property
     def season_index(self) -> int:
@@ -422,19 +414,6 @@ class World:
         # Import locale perché le azioni usano i tipi del motore.
         from azioni import ricrescita_del_giorno
         ricrescita_del_giorno(self)
-
-    def update_survival_events(self):
-        from azioni import catastrofe, regione_di
-
-        epidemic_day = self.epidemic_day
-        if epidemic_day == EPIDEMIC_INTERVAL - 1 and self.rabbits:
-            regions = Counter(regione_di(*rabbit.position, self.width) for rabbit in self.rabbits)
-            self.epidemic_region = max(regions, key=regions.get)
-        elif epidemic_day == 0 and self.epidemic_region is not None:
-            region = self.epidemic_region
-            deaths = catastrofe(self, "epidemia", region)["morti"]
-            self.last_epidemic = (self.day, region, len(deaths))
-            self.epidemic_region = None
 
     def is_free(self, x: int, y: int, occupied: set[tuple[int, int]] | frozenset[tuple[int, int]]) -> bool:
         return (
@@ -737,8 +716,6 @@ class World:
         if avanza_meteore:
             aggiorna_meteore(self, METEORA_VOLO_MS)
         dawn = self.tick % TICKS_PER_DAY == 0
-        if self.survival and dawn:
-            self.update_survival_events()
         check_illness = self.tick == 1 or dawn
         illness_survivors = []
         for rabbit in self.rabbits:

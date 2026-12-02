@@ -7,26 +7,86 @@ abbiamo cambiato rotta. Il gioco serve solo da contesto. I dettagli sono in
 
 ## 1. Il sistema in breve
 
-- Il giocatore scrive un comando in linguaggio naturale. **Un LLM lo traduce
-  in chiamate a strumenti** (Lab 21: agente con strumenti). Il nostro codice
-  valida le chiamate e le esegue sul mondo simulato.
-- La simulazione è **a regole, senza LLM**, così resta veloce e
-  riproducibile.
-- Gli LLM nel sistema sono quattro, e ognuno è misurato a parte:
+In tutte le versioni del progetto:
 
-  | Ruolo | Cosa fa | Modello |
-  |---|---|---|
-  | interprete dei comandi | comando → strumenti e argomenti | Groq `qwen/qwen3.8-27b`; Ollama `qwen2.5:3b` in locale |
-  | aiutante | sceglie un'azione per salvare i conigli | Groq, poi Ollama locale |
-  | cronista | racconta in 3-4 frasi le azioni decise dalle regole | Groq, con il locale di riserva |
-  | guardrail (livelli 1 e 2) | approva un comando solo se motivato | Ollama locale |
+- la simulazione è **a regole, senza LLM**, così resta veloce e
+  riproducibile;
+- un LLM non tocca mai il mondo direttamente: **propone chiamate a strumenti**
+  (Lab 21: agente con strumenti), e il nostro codice le valida e le esegue.
+
+È cambiato invece **chi dà i comandi, e a quale scopo**. Il progetto ha avuto
+due fasi.
+
+### Fase 1 (giornate 11-12): un solo LLM, al servizio del giocatore
+
+- Il giocatore è il "Dio" che cura il mondo. Scrive cosa vuole ("i conigli
+  del sud hanno fame, dagli da mangiare", "fai piovere a ovest").
+- **Un solo LLM interpreta i suoi comandi** e li traduce negli strumenti che
+  cambiano il mondo:
+  - `ripristina_erba`;
+  - `cambia_meteo`;
+  - `catastrofe`;
+  - poi `crea_acqua`.
+- I comandi servono a far andare avanti la colonia: dare erba, far piovere,
+  ogni tanto una catastrofe per tenerla in equilibrio.
+- **L'LLM non decide niente da solo: esegue quello che chiede l'utente.**
+- La misura principale del progetto è di questa fase: l'interprete sull'eval
+  set da 27 casi, poi 34 (sezione 4.1).
+
+### Fase 2 (dal cambio di idea in giornata 12): due LLM con ruoli opposti
+
+Il gioco si capovolge. **L'obiettivo del giocatore diventa uccidere i
+conigli**, e nasce un secondo attore che li difende.
+
+- **L'LLM "cattivo": interpreta i comandi del giocatore.**
+  - Il giocatore scrive come vuole colpire i conigli ("appicca un fuoco a
+    nord", "fai cadere una meteora al centro").
+  - L'LLM traduce il comando negli strumenti distruttivi: fuoco, epidemia,
+    siccità, meteore, tornado, buco nero, lava, voragine e altri.
+  - È lo stesso ruolo di interprete della fase 1. Cambia lo scopo dei
+    comandi: ora distruggono invece di curare.
+  - Ai livelli 1 e 2 l'LLM fa anche da **guardrail**: approva il comando solo
+    se il giocatore lo motiva con l'equilibrio fra conigli e prato.
+- **L'aiutante buono: decide da solo per salvare i conigli.**
+  - Nessuno gli dà comandi. Ogni 5 giorni guarda lo stato del mondo e
+    **sceglie in autonomia** un'azione: acqua, pioggia, tane, letargo,
+    portale.
+  - Il suo scopo è far sopravvivere i conigli e farli arrivare in tutta la
+    mappa.
+  - È la differenza più grande rispetto alla fase 1: **le azioni che aiutano
+    i conigli non vengono più dall'utente, ma da un agente autonomo**.
+- **Cosa cambia per la valutazione.**
+  - Un agente autonomo non ha un "comando giusto" con cui confrontarsi.
+  - Per l'aiutante si misura **l'effetto delle sue scelte sul mondo**:
+    conigli vivi al giorno 40 e copertura della mappa, contro tre baseline
+    (nessun aiuto, a caso, regole scritte a mano). Sezione 4.2.
+- **Com'è finita per l'aiutante.**
+  - Le regole hanno battuto l'LLM: 644 conigli vivi contro 312.
+  - Così le decisioni dell'aiutante sono tornate alle regole, e all'LLM è
+    rimasto il ruolo di **cronista**: racconta al giocatore cosa ha fatto
+    l'aiutante e perché. Sezione 4.3.
+
+### Gli LLM oggi
+
+| Ruolo | Chi lo guida | Cosa fa | Modello | Misura |
+|---|---|---|---|---|
+| interprete dei comandi ("cattivo" dalla fase 2) | il giocatore | comando → strumenti e argomenti | Groq `qwen/qwen3.8-27b`; Ollama `qwen2.5:3b` in locale | 4.1 (eval set della fase 1) |
+| guardrail (livelli 1 e 2) | il giocatore | approva il comando solo se motivato | Ollama locale | 4.4 |
+| aiutante | nessuno: decide da solo | sceglie un'azione per salvare i conigli | Groq, poi Ollama locale; oggi di default le regole | 4.2 |
+| cronista | i fatti della partita | racconta in 3-4 frasi le azioni decise dalle regole | Groq, con il locale di riserva | 4.3 |
+
+**Cosa manca da misurare:** l'eval set dell'interprete (sezione 4.1) è della
+fase 1, con gli strumenti per curare il mondo. Gli strumenti distruttivi
+della fase 2 sono stati misurati solo dentro l'eval set del guardrail
+(sezione 4.4), e lì solo con il modello locale.
 
 ## 2. Le modifiche generali al gioco
 
 Solo quelle che hanno cambiato cosa fanno gli LLM.
 
-- **Due attori.** Il giocatore distrugge i conigli; l'aiutante li protegge.
-  L'aiutante fa un'azione ogni 5 giorni, in una sola regione.
+- **Due attori** (sezione 1, fase 2). Il giocatore distrugge i conigli
+  tramite l'LLM cattivo. L'aiutante li protegge in autonomia: un'azione ogni
+  5 giorni, in una sola regione.
 - **Strumenti.** Prima 3 strumenti su 6 regioni, poi `crea_acqua`. Il collega
   ha aggiunto gli eventi distruttivi: meteora, tornado, buco nero, lava,
   voragine e altri.
@@ -188,20 +248,27 @@ La copia è stata salvata fuori dal repo.
 6. **Regione obbligatoria, decisa dopo aver visto i numeri.**
    - È una scelta di gioco, dichiarata nel registro con i numeri di prima.
    - L'LLM scende da 0,96 a 0,93.
-7. **Le misure fallite per errori dell'API non si contano.**
+7. **Il gioco si capovolge: da curare il mondo a uccidere i conigli.**
+   - L'interprete diventa l'LLM cattivo: traduce i comandi distruttivi del
+     giocatore.
+   - Nasce l'aiutante, un agente che decide da solo senza comandi
+     dell'utente.
+   - Per l'aiutante cambia la misura: non c'è un comando giusto, quindi si
+     misura l'effetto sul mondo contro tre baseline.
+8. **Le misure fallite per errori dell'API non si contano.**
    - Un errore dell'API non è una scelta dell'aiutante. Lo script ora segna
      come non valida una misura che ne ha.
-8. **L'aiutante torna a regole.**
+9. **L'aiutante torna a regole.**
    - Regole 644 vivi e 86% di copertura, LLM locale 312 e 60%.
-9. **Le regole decidono, l'LLM racconta.**
-   - All'LLM resta un compito facile e misurabile.
-10. **Una cronaca ogni 5 giorni invece di un racconto per ogni azione.**
+10. **Le regole decidono, l'LLM racconta.**
+    - All'LLM resta un compito facile e misurabile.
+11. **Una cronaca ogni 5 giorni invece di un racconto per ogni azione.**
     - Fino a 6 chiamate diventano una sola. La cronaca può collegare cause ed
       effetti.
-11. **Groq per default nella cronaca, il locale di riserva.**
+12. **Groq per default nella cronaca, il locale di riserva.**
     - Groq: 52/52 azioni raccontate, nessun numero sbagliato, p50 0,69 s.
     - Locale: 47/52, errori veri nei numeri, 5,0 s.
-12. **Eval set del guardrail con la metrica di sicurezza.**
+13. **Eval set del guardrail con la metrica di sicurezza.**
     - Le approvazioni indebite si misurano separate dai rifiuti indebiti, e
       per strato: cosa propone l'LLM e cosa ferma il codice.
     - Così è emerso che il guardrail locale blocca tutto.

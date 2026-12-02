@@ -1219,7 +1219,7 @@ class GuardrailTests(unittest.TestCase):
         self.assertIn("(0, 0) appartiene alla regione nord.", sistema["content"])
         self.assertEqual(game.puntamento.piano, [azione])
 
-    def test_le_coordinate_del_meteo_sono_risolte_e_validate_dal_motore(self):
+    def test_il_clic_sceglie_la_regione_del_meteo_anche_con_coordinate_proposte(self):
         from game import Game, prepara_aiutante
 
         game = Game(seed=123, sfida_guardrail=True, livello=1, aiuto=prepara_aiutante("nessuno"))
@@ -1227,16 +1227,28 @@ class GuardrailTests(unittest.TestCase):
         self.addCleanup(game.executor_aiutante.shutdown)
         azione = {"tool": "cambia_meteo", "args": {"x": 18, "y": 46, "evento": "inverno"}}
         self.invia_risposta(game, "proponi", [azione], comando="Fai gelare a x=18, y=46")
-        self.assertIsNone(game.puntamento)
-        self.assertEqual(game.world.meteo["ovest"], "inverno")
+        self.assertIsNotNone(game.puntamento)
         self.assertEqual(game.world.meteo["sud"], "normale")
+        self.clicca_mappa(game, (60, 100))
+        self.assertEqual(game.world.meteo["sud"], "inverno")
+        self.assertEqual(game.world.meteo["ovest"], "normale")
 
-        meteo = game.world.meteo.copy()
-        azione["args"]["x"] = 128
-        richiesta = self.invia_risposta(game, "proponi", [azione], comando="Fai gelare a x=128, y=46")
-        self.assertIn("(128, 46) è fuori dalla mappa.", richiesta["messages"][0]["content"])
-        self.assertTrue(any(riga.startswith("Rifiutato:") for riga in game.avviso[1].splitlines()))
-        self.assertEqual(game.world.meteo, meteo)
+    def test_il_tornado_attende_il_clic_e_parte_dalla_cella_scelta(self):
+        from game import Game, centro_cella
+
+        game = Game(seed=123, sfida_guardrail=True, livello=1)
+        self.addCleanup(game.executor.shutdown)
+        self.addCleanup(game.executor_aiutante.shutdown)
+        azione = {"tool": "tornado", "args": {"x": 18, "y": 46, "direzione": "est", "larghezza": 1}}
+        self.invia_risposta(game, "proponi", [azione], comando="Scatena un tornado verso est")
+        cella = (60, 100)
+        self.assertIn(cella, game.area_puntamento(centro_cella(game.camera, cella)))
+        self.assertFalse(game.world.tratti_tornado)
+        self.assertFalse(game.world.tornado_attivi)
+
+        self.clicca_mappa(game, cella)
+        self.assertEqual(game.world.tratti_tornado[0].inizio, (60.5, 100.5))
+        self.assertIsNone(game.puntamento)
 
     def test_il_buco_nero_usa_i_valori_predefiniti_se_il_modello_lascia_vuoti_i_numeri(self):
         from sistema_llm import interpreta_locale
@@ -1852,21 +1864,19 @@ class GuardrailTests(unittest.TestCase):
                 game = Game(seed=123, sfida_guardrail=True, livello=livello)
                 self.addCleanup(game.executor.shutdown)
                 self.addCleanup(game.executor_aiutante.shutdown)
-                for x, y in ((19, 30), (20, 30), (24, 33)):
+                for x, y in ((20, 30), (21, 30), (25, 33)):
                     game.world.tiles[y][x] = Terrain.WATER
-                game.world.tiles[30][21] = Terrain.SHORT_GRASS
+                game.world.tiles[30][22] = Terrain.SHORT_GRASS
                 args = {"x": 24, "y": 33, "x_fine": 20, "y_fine": 30} if livello == 1 else {"regione": "nord"}
                 ghiaccio = {"tool": "ghiaccio", "args": args}
                 self.invia_risposta(game, "proponi", [ghiaccio],
                                     comando="Ghiaccia l’acqua da tile (24, 33) a tile (20, 30).")
-                if livello == 2:
-                    self.clicca_mappa(game, (24, 33))
-                else:
-                    self.assertIsNone(game.puntamento)
-                self.assertEqual(game.world.tiles[30][20], Terrain.ICE)
-                self.assertEqual(game.world.tiles[33][24], Terrain.ICE)
-                self.assertEqual(game.world.tiles[30][19], Terrain.WATER)
-                self.assertEqual(game.world.tiles[30][21], Terrain.SHORT_GRASS)
+                self.assertFalse(game.world.ghiaccio_fine)
+                self.clicca_mappa(game, (25, 33))
+                self.assertEqual(game.world.tiles[30][21], Terrain.ICE)
+                self.assertEqual(game.world.tiles[33][25], Terrain.ICE)
+                self.assertEqual(game.world.tiles[30][20], Terrain.WATER)
+                self.assertEqual(game.world.tiles[30][22], Terrain.SHORT_GRASS)
                 self.assertIsNone(game.anteprima_guardrail)
 
     def test_il_ghiaccio_regionale_include_bacini_separati_e_rispetta_il_confine(self):

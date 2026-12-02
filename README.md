@@ -145,11 +145,12 @@ Con `--aiutante` scegli chi aiuta: `regole` (predefinito), `locale` (Ollama),
   predefinito si installa con `ollama pull qwen2.5:3b-instruct-q4_K_M`. Per usarne
   un altro già installato, puoi specificare `--modello-locale NOME`.
 
-Scrivi nel campo **Comando divino** e premi **Invio**. Quando il gioco chiede
-di scegliere il bersaglio di un potere distruttivo, punta sulla mappa. I quadratini rossi
-mostrano l'area interessata e il clic conferma il bersaglio. Puoi lasciare la
-posizione da scegliere con il mouse. Se hai indicato una regione, punta al
-suo interno. Per un effetto regionale, la cella puntata individua la regione.
+Scrivi nel campo **Comando divino** e premi **Invio**. A ogni livello, un potere
+distruttivo approvato richiede un clic sulla mappa. I quadratini rossi mostrano
+l'area interessata e il clic sceglie il bersaglio, anche se il comando contiene
+già delle coordinate. Se hai indicato una regione, punta al suo interno. Per un
+effetto regionale, la cella puntata individua la regione. Se hai indicato un
+rettangolo, il clic lo sposta mantenendone le dimensioni.
 Per un effetto globale, il clic conferma il bersaglio su tutta la mappa.
 Se hai chiesto più poteri, scegli un bersaglio per ciascuno nell'ordine
 richiesto. **Esc** annulla il puntamento. Al livello 2, per un piano esteso

@@ -996,6 +996,8 @@ def bersaglia_comando_divino(world, chiamata, cella):
             ))
         )
         if regionale:
+            args.pop("x", None)
+            args.pop("y", None)
             args.update(regione=regione)
         else:
             args.update(x=x, y=y)

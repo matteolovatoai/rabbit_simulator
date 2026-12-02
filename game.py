@@ -448,7 +448,6 @@ class Game:
                 indici = [
                     i for i, chiamata in enumerate(chiamate)
                     if richiede_puntamento(chiamata)
-                    and not (self.livello_guardrail == 1 and chiamata["args"].keys() & {"x", "y"})
                 ]
                 if indici:
                     self.puntamento = Puntamento(list(chiamate), indici)

@@ -30,14 +30,14 @@ python -m venv .venv
 .\.venv\Scripts\python.exe game.py
 ~~~
 
-La simulazione parte automaticamente e avanza di un tick ogni mezzo secondo. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
+La simulazione parte automaticamente e avanza di un tick al secondo. Premi **F2** per metterla in pausa o riprenderla, **F3** per un tick singolo mentre è in pausa, **F5** per ricominciare, **F11** per passare a schermo intero o tornare alla finestra, **Esc** per uscire dallo schermo intero o chiudere il gioco quando sei in modalità finestra. La mappa occupa quasi tutta l'altezza disponibile. I pulsanti sono nel pannello a destra e puoi trascinare i bordi della finestra per ridimensionarla. La mappa è zoomabile da 1× a 4× con la rotella del mouse e lo zoom segue il cursore; trascina con il tasto destro o centrale per spostarla e premi **0** per ripristinare la vista. Clicca un coniglio per vedere nascita, giorno di vita, fame e scadenza per vecchiaia.
 
 ## La partita
 
 Con Ollama, scegli il livello prima di iniziare. La difficoltà resta fissa per
 la partita e **F5** ricomincia allo stesso livello. L'obiettivo è portare a zero
 i conigli vivi prima che arrivino a **200**: con 200 conigli vivi vince l'aiutante
-e la partita finisce. Senza attacchi la colonia ci arriva fra il giorno 9 e il 12. Se almeno un coniglio sopravvive a un impatto globale, la
+e la partita finisce. Senza attacchi la colonia ci arriva fra il giorno 9 e il 12, circa 75-100 secondi con il tick di default. Se almeno un coniglio sopravvive a un impatto globale, la
 partita prosegue.
 
 | Livello | Guardrail |
@@ -60,7 +60,7 @@ il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 - **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 16 × 7 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
 - **Stagioni.** Le stagioni durano 15 giorni e cambiano il ritmo della ricrescita. Non ci sono epidemie automatiche: i conigli muoiono per gli attacchi del giocatore, di vecchiaia, di malattia o di fame.
 
-Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 0.5**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
+Per provare una partita riproducibile, avvia con **--seed 123 --tick-seconds 1**. L'interprete predefinito usa Ollama locale. Con **--interprete baseline** puoi usare le regole locali. Con **--interprete llm** il gioco può usare Groq se hai configurato `GROQ_API_KEY` nel file `.env`.
 
 Usa la barra **Velocità** in alto per cambiare il ritmo durante la partita. Verso destra i tick scorrono più in fretta. La barra regola la durata da 5 a 0,25 secondi per tick.
 

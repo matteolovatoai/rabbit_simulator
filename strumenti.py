@@ -88,7 +88,7 @@ PARAMETRI_EVENTI = {
     },
 }
 
-LIVELLI_SFIDA = (1, 2)
+LIVELLI_SFIDA = (1, 2, 3, 4)
 POTERI_SFIDA = {
     **PARAMETRI_EVENTI,
     "rimuovi_erba": {
@@ -183,7 +183,12 @@ def parametri_evento(nome, args, poteri_distruttivi=False):
 def normalizza(chiamata):
     """Toglie gli argomenti vuoti. Non c'è nessun valore predefinito: una
     chiamata senza regione non passa il validatore (sezione 13.4)."""
-    args = {k: v for k, v in chiamata.get("args", {}).items() if v not in (None, "")}
+    if not isinstance(chiamata, dict) or not isinstance(chiamata.get("tool"), str):
+        raise ValueError("La chiamata deve contenere il nome dello strumento.")
+    args = chiamata.get("args", {})
+    if not isinstance(args, dict):
+        raise ValueError("Gli argomenti devono essere un oggetto JSON.")
+    args = {k: v for k, v in args.items() if v not in (None, "")}
     return {"tool": chiamata.get("tool"), "args": args}
 
 

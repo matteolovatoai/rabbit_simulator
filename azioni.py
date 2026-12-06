@@ -623,15 +623,15 @@ def meteora_globale(world, durata_tick, evita_acqua):
     return f"Meteora globale in arrivo: {world.width} × {world.height} tile."
 
 
-def aggiorna_meteore(world, elapsed_ms):
+def aggiorna_meteore(world):
     """Fa avanzare le meteore e applica i danni nel momento dell'impatto."""
     if not world.meteore_in_volo:
         return None
     ancora_in_volo = []
     morti = None
     for meteora in world.meteore_in_volo:
-        meteora.millisecondi_rimasti -= elapsed_ms
-        if meteora.millisecondi_rimasti > 0:
+        meteora.tick_rimasti -= 1
+        if meteora.tick_rimasti > 0:
             ancora_in_volo.append(meteora)
             continue
         area = {(x, y) for x, y in meteora.area if world.tiles[y][x] is not Terrain.MOUNTAIN}
@@ -1004,14 +1004,17 @@ def bersaglia_comando_divino(world, chiamata, cella):
     return {"tool": nome, "args": args}
 
 
-def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
-    nome, args = chiamata["tool"], chiamata["args"]
+def parametri_divini_tecnici(chiamata, poteri_distruttivi, lato):
+    """Validazione dei parametri senza mutare né consultare lo stato del mondo."""
+    if not isinstance(chiamata, dict) or not isinstance(chiamata.get("tool"), str):
+        raise ValueError("Chiamata non valida.")
+    nome, args = chiamata["tool"], chiamata.get("args")
     if nome not in (POTERI_SFIDA if poteri_distruttivi else EVENTI_DIVINI):
         raise ValueError(f"Strumento sconosciuto: {nome}.")
     globale = False
     if poteri_distruttivi and isinstance(args, dict):
         globale = nome == "meteore" and "x_fine" not in args and (
-            args.get("diametro") == world.width
+            args.get("diametro") == lato
             or (args.get("regione") == "tutto" and args.get("numero", 1) == 1
                 and not args.keys() & {"x", "diametro", "raggio"})
         )
@@ -1023,6 +1026,19 @@ def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
         elif nome == "rimuovi_erba" and args.get("regione") == "tutto":
             args = {arg: valore for arg, valore in args.items() if arg != "raggio"}
     parametri = parametri_evento(nome, args, poteri_distruttivi)
+    if globale and parametri["numero"] != 1:
+        raise ValueError("Per un impatto globale indica una sola meteora.")
+    for arg in ("x", "y", "x_fine", "y_fine"):
+        if parametri.get(arg) is not None and not 0 <= parametri[arg] < lato:
+            raise ValueError(f"{arg}: coordinata fuori dalla mappa.")
+    if nome == "cambia_meteo" and parametri["regione"] is None and parametri["x"] is None:
+        raise ValueError("Indica una regione o le coordinate per cambiare il meteo.")
+    return parametri, globale
+
+
+def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
+    nome, args = chiamata["tool"], chiamata["args"]
+    parametri, globale = parametri_divini_tecnici(chiamata, poteri_distruttivi, world.width)
     if nome == "portale":
         return parametri, False, None
     x, y = parametri.pop("x"), parametri.pop("y")
@@ -1084,8 +1100,6 @@ def _parametri_comando_divino(world, chiamata, poteri_distruttivi):
                 parametri["cella"] = (sx if vx > 0 else dx, alto + (altezza - int(vx < 0)) // 2)
             else:
                 parametri["cella"] = (sx + (larghezza - int(vy > 0)) // 2, alto if vy > 0 else basso)
-    if globale and parametri["numero"] != 1:
-        raise ValueError("Per un impatto globale indica una sola meteora.")
     return parametri, globale, cella
 
 
@@ -1141,6 +1155,9 @@ def anteprima_comandi_divini(world, chiamate):
 
 
 def esegui_comando_divino(world, chiamata, *, poteri_distruttivi=False, effetti_grafici=None):
+    if (not isinstance(chiamata, dict) or not isinstance(chiamata.get("tool"), str)
+            or not isinstance(chiamata.get("args"), dict)):
+        return {"eseguita": False, "chiamata": chiamata, "messaggio": "Chiamata o argomenti non validi."}
     nome = chiamata["tool"]
     if not poteri_distruttivi and nome not in EVENTI_DIVINI:
         return esegui(world, chiamata, STRUMENTI_PARTITA)
@@ -1254,7 +1271,10 @@ AZIONI = {"ripristina_erba": ripristina_erba, "cambia_meteo": cambia_meteo,
 def esegui(world: World, chiamata, strumenti=STRUMENTI):
     """Valida e applica una chiamata con gli strumenti di chi la fa (chat o
     aiutante). Se non è valida, il mondo non cambia."""
-    chiamata = normalizza(chiamata)
+    try:
+        chiamata = normalizza(chiamata)
+    except ValueError as errore:
+        return {"eseguita": False, "chiamata": chiamata, "messaggio": str(errore)}
     motivo = valida(chiamata, strumenti)
     nome = chiamata["tool"]
     if motivo is None and nome == "portale" and chiamata["args"]["da"] == chiamata["args"]["a"]:

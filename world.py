@@ -98,7 +98,7 @@ WEATHER_DAYS = 5   # un meteo diverso da "normale" dura 5 giorni, poi torna norm
 SEASON_DAYS = 15
 SEASONS = ("Autunno", "Inverno", "Primavera", "Estate")
 SEASON_GROWTH = (1.0, 0.2, 2.0, 1.75)
-METEORA_VOLO_MS = 900
+METEORA_VOLO_TICK = 1  # durata nel tempo della simulazione, non nel tempo reale
 HUNGER_PER_DAY = 10          # cibo consumato alla fine di ogni giorno
 WINTER_HUNGER_PER_DAY = 30   # d'inverno, nella regione del coniglio
 FOOD_PER_MEAL = 30
@@ -214,7 +214,7 @@ class MeteoraInVolo:
     area: set[tuple[int, int]]
     durata_fuoco: int
     evita_acqua: bool
-    millisecondi_rimasti: int = METEORA_VOLO_MS
+    tick_rimasti: int = METEORA_VOLO_TICK
 
 
 @dataclass(frozen=True)
@@ -710,7 +710,7 @@ class World:
             if self.tick > fine:
                 del self.siccita_fine[cella]
 
-    def step(self, *, avanza_meteore=True):
+    def step(self):
         from azioni import aggiorna_eventi, aggiorna_meteore, chiudi_buchi_neri, colpisci_conigli, consumo_fame
 
         if self.finished:
@@ -719,8 +719,7 @@ class World:
         self.tick += 1
         self.expire_weather()
         aggiorna_eventi(self)
-        if avanza_meteore:
-            aggiorna_meteore(self, METEORA_VOLO_MS)
+        morti_meteore = aggiorna_meteore(self)
         dawn = self.tick % TICKS_PER_DAY == 0
         check_illness = self.tick == 1 or dawn
         illness_survivors = []
@@ -773,3 +772,4 @@ class World:
             colpisci_conigli(self, self.lava_attiva, DeathCause.LAVA)
         if self.buchi_neri:
             chiudi_buchi_neri(self)
+        return morti_meteore

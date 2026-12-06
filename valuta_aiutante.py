@@ -21,8 +21,8 @@ from pathlib import Path
 from statistics import mean
 
 import aiutante
-from azioni import esegui
-from strumenti import STRUMENTI_AIUTANTE
+from azioni import AZIONI, esegui
+from strumenti import STRUMENTI, STRUMENTI_AIUTANTE, normalizza, valida
 from world import MAP_SIZE, TICKS_PER_DAY
 
 GIORNI = 40
@@ -59,19 +59,30 @@ def copertura(world):
     return len(blocchi) / ((world.width // BLOCCO) * (world.height // BLOCCO))
 
 
+def attacco_programmato(world, chiamata):
+    """Lo scenario di test non è un comando del giocatore in modalità survival."""
+    chiamata = normalizza(chiamata)
+    motivo = valida(chiamata, STRUMENTI)
+    if motivo:
+        raise ValueError(f"Attacco del benchmark non valido: {motivo}")
+    return AZIONI[chiamata["tool"]](world, **chiamata["args"])
+
+
 def partita(nome, seed, sfida=False):
     from world import World
     world = World(seed, survival=sfida)
     scegli = aiutante.AIUTANTI[nome]
     memoria = aiutante.Memoria()   # la usa solo llm_memoria; per gli altri è solo un registro
-    azioni, popolazione, regioni, coperture = [], [], [], []
+    azioni, popolazione, regioni, coperture, attacchi = [], [], [], [], []
     fine = GIORNI * TICKS_PER_DAY
     while world.tick < fine:
         if world.tick % TICKS_PER_DAY == 0:
             giorno = world.tick // TICKS_PER_DAY + 1
             if giorno in ATTACCHI:
                 attacco = ATTACCHI[giorno]
-                esegui(world, attacco)
+                esito_attacco = attacco_programmato(world, attacco)
+                attacchi.append({"tick": world.tick, "giorno": giorno, "chiamata": attacco,
+                                 "eseguita": True, "messaggio": esito_attacco["messaggio"]})
         world.step()
         if world.tick % TICKS_PER_DAY == 0:
             popolazione.append(len(world.rabbits))
@@ -103,7 +114,7 @@ def partita(nome, seed, sfida=False):
             "giorno_5_regioni": next((g + 1 for g, n in enumerate(regioni) if n == 5), None),
             "regioni_per_giorno": regioni,
             "copertura_per_giorno": [round(c, 3) for c in coperture],
-            "popolazione_per_giorno": popolazione, "azioni": azioni,
+            "popolazione_per_giorno": popolazione, "azioni": azioni, "attacchi": attacchi,
             "morti": {k.value: v for k, v in world.deaths.items()}}
 
 

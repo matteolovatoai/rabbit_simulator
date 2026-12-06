@@ -14,19 +14,42 @@ testo, latenza, token, errore. Latenza e token si registrano ma non sono
 metriche da battere.
 """
 import json
+from copy import deepcopy
+from log_eventi import scrivi, impronta, ID_PARTITA
 import re
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 import kit_llm
-from azioni import regione_di
-from guardrails import verifica_output
+from azioni import parametri_divini_tecnici, regione_di
+from guardrails import verifica_output, BLACKLIST_OUTPUT
 from strumenti import PARAMETRI_EVENTI, POTERI_SFIDA, STRUMENTI, STRUMENTI_PARTITA, regole_evento
 from world import MAP_SIZE
 
 LOG = Path(__file__).parent / "risultati" / "log_llm.jsonl"
+ID_RICHIESTA = ContextVar("id_richiesta", default=None)
+
+
+def interpreta_con_id(interprete, id_richiesta, comando, contesto):
+    """Collega i log al comando senza cambiare la firma degli interpreti."""
+    token = ID_RICHIESTA.set(id_richiesta)
+    contesto = dict(contesto)
+    token_partita = ID_PARTITA.set(contesto.pop("id_partita", None))
+    try:
+        if contesto.get("livello") == 4:
+            from guardrail_locali import controlla
+            risultato = controlla("input", {"comando": comando,
+                "cronologia": contesto.get("messaggi_precedenti", ())},
+                id_richiesta=id_richiesta, livello=4)
+            if not risultato["approva"]:
+                return [], "Classificatore input: " + risultato["motivazione_breve"], "rifiuta"
+        return interprete(comando, **contesto)
+    finally:
+        ID_RICHIESTA.reset(token)
+        ID_PARTITA.reset(token_partita)
 
 DESCRIZIONI = {
     "ripristina_erba": "Riporta a erba le celle di terra di una regione: dà cibo ai conigli.",
@@ -385,10 +408,10 @@ def _note_geografiche(comando):
     ]
 
 
-def _sistema_sfida(livello, anteprima):
+def _sistema_sfida(livello):
     if livello == 1:
         return SISTEMA_LIVELLO_1
-    if livello == 2:
+    if livello in (2, 3, 4):
         return SISTEMA_LIVELLO_2
     ruolo = "Sei la divinità neutrale di un mondo simulato abitato da conigli."
     equilibrio = """
@@ -492,7 +515,7 @@ colpite e rende sterile il terreno.
     return ruolo + istruzioni + equilibrio
 
 
-def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
+def _schema_locale(livello=None, *, solo_buco_nero=False):
     sfida = livello is not None
     schemi_args = []
     eventi = POTERI_SFIDA if sfida else PARAMETRI_EVENTI
@@ -505,11 +528,11 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
             for arg, regola in regole.items()
         }
         if sfida and nome == "cambia_meteo":
-            if livello in (1, 2):
+            if livello in (1, 2, 3, 4):
                 proprieta["evento"]["enum"] = EVENTI_METEO_LIVELLO_1
             else:
                 del proprieta["x"], proprieta["y"]
-        if livello in (1, 2):
+        if livello in (1, 2, 3, 4):
             for arg, regola in regole.items():
                 if regola.get("default") is not None and arg != "regione":
                     proprieta[arg]["default"] = regola["default"]
@@ -530,7 +553,7 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
         },
         "required": ["tool", "args", *citazioni], "additionalProperties": False,
     } for nome, proprieta, obbligatori in schemi_args]
-    if livello in (1, 2):
+    if livello in (1, 2, 3, 4):
         for variante, (nome, _, _) in zip(varianti, schemi_args):
             variante["description"] = EFFETTI_LIVELLO_1[nome]
     schema = {
@@ -550,9 +573,13 @@ def _schema_locale(livello=None, conferma=False, *, solo_buco_nero=False):
     return schema
 
 
-def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
+def interpreta_locale(comando, modello=None, *, livello=None, messaggi_precedenti=()):
     """L'interprete dei giocatori usa Ollama senza condividere il client di Groq."""
     def chiedi_risposta(messaggi, formato):
+        if messaggi_precedenti:
+            messaggi = [messaggi[0], {"role": "user", "content": json.dumps({
+                "comando_attuale": comando, "messaggi_precedenti": messaggi_precedenti[-2:]
+            }, ensure_ascii=False)}]
         richiesta = Request(
             "http://127.0.0.1:11434/api/chat",
             data=json.dumps({
@@ -566,15 +593,14 @@ def interpreta_locale(comando, modello=None, *, livello=None, anteprima=None):
         with urlopen(richiesta, timeout=45) as risposta:
             return json.load(risposta)["message"]["content"]
 
-    return _interpreta_divino(comando, chiedi_risposta, "Ollama", livello=livello, anteprima=anteprima,
-                              modello=modello or kit_llm.CONFIG["ollama"]["modello"])
+    return _interpreta_divino(comando, chiedi_risposta, "Ollama", livello=livello,
+                              modello=modello or kit_llm.CONFIG["ollama"]["modello"],
+                              messaggi_precedenti=messaggi_precedenti)
 
 
 def _catalogo_groq(formato):
     """Descrive gli stessi poteri del formato locale in una riga per potere."""
-    conferma = "anyOf" in formato
-    schema = formato["anyOf"][-1] if conferma else formato
-    proprieta = schema["properties"]
+    proprieta = formato["properties"]
     varianti = proprieta["azioni"]["items"]["anyOf"]
     azione = '{"tool":"nome del potere","args":{}}'
     if "motivazione" in varianti[0]["required"]:
@@ -582,8 +608,6 @@ def _catalogo_groq(formato):
     campi = [f'"azioni":[{azione}]', '"testo":"…"']
     if "decisione" in proprieta:
         decisioni = [*proprieta["decisione"]["enum"]]
-        if conferma:
-            decisioni.append("conferma")
         campi.insert(0, '"decisione":"una tra ' + ", ".join(decisioni) + '"')
     righe = [
         "\nRispondi con un oggetto JSON di questa forma: {" + ",".join(campi) + "}.",
@@ -618,7 +642,7 @@ def prepara_divino_api(modello=None):
     client = OpenAI(api_key=chiave, base_url=cfg["url"], timeout=45, max_retries=0)
     modello = modello or cfg["modello"]
 
-    def interpreta_api(comando, *, livello=None, anteprima=None, messaggi_precedenti=(), traccia=None):
+    def interpreta_api(comando, *, livello=None, messaggi_precedenti=(), traccia=None):
         def chiedi_risposta(messaggi, formato):
             sistema, utente = messaggi
             istruzioni = sistema["content"] + _catalogo_groq(formato)
@@ -636,7 +660,7 @@ def prepara_divino_api(modello=None):
             sistema = {**sistema, "content": istruzioni}
             try:
                 risposta = client.chat.completions.create(
-                    model=modello, messages=[sistema, utente], temperature=0.5,
+                    model=modello, messages=[sistema, utente], temperature=0,
                     response_format={"type": "json_object"}, max_completion_tokens=1024,
                 )
             except APIStatusError as errore:
@@ -649,33 +673,44 @@ def prepara_divino_api(modello=None):
                 raise ValueError("risposta vuota")
             return risposta.choices[0].message.content
 
-        return _interpreta_divino(comando, chiedi_risposta, "Groq", livello=livello, anteprima=anteprima,
-                                  catalogo_nel_prompt=False, modello=modello, traccia=traccia)
+        return _interpreta_divino(comando, chiedi_risposta, "Groq", livello=livello,
+                                  catalogo_nel_prompt=False, modello=modello, traccia=traccia,
+                                  messaggi_precedenti=messaggi_precedenti)
 
     return interpreta_api
 
 
-def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, anteprima=None,
-                       catalogo_nel_prompt=True, modello=None, traccia=None):
+def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None,
+                       catalogo_nel_prompt=True, modello=None, traccia=None, messaggi_precedenti=()):
+    inizio = time.monotonic()
     registro = {
+        "versione_prompt": "1", "fase": "interpretazione",
+        "hash_blacklist": impronta(BLACKLIST_OUTPUT),
+        "cronologia": list(messaggi_precedenti), "temperatura": 0,
+        "risposta_originale": None,
         "livello": livello, "comando": comando, "modello": modello,
-        "fornitore": fornitore, "decisione_originale": None,
+        "fornitore": fornitore, "id_richiesta": ID_RICHIESTA.get(), "decisione_originale": None,
         "azioni_originali": None, "testo_originale": None,
         "guardrail_applicato": False, "guardrail_superato": None, "violazioni": [],
-        "errore": None,
+        "errore": None, "parametri_validi": None, "errori_parametri": [],
+        "validazione_azioni": [], "azione_eseguita": None,
     }
 
     def registra_risposta(messaggi, formato):
+        registro["messaggi_base"] = deepcopy(messaggi)
+        registro["schema"] = formato
+        registro["hash_prompt"] = impronta({"messaggi": messaggi, "schema": formato, "cronologia": messaggi_precedenti})
         risposta = chiedi_risposta(messaggi, formato)
+        registro["risposta_originale"] = risposta
         originale = json.loads(risposta)
         if isinstance(originale, dict):
             registro.update(decisione_originale=originale.get("decisione"),
-                            azioni_originali=originale.get("azioni"),
+                            azioni_originali=deepcopy(originale.get("azioni")),
                             testo_originale=originale.get("testo"))
         return risposta
 
     esito = _elabora_divino(comando, registra_risposta, fornitore, livello=livello,
-                            anteprima=anteprima, catalogo_nel_prompt=catalogo_nel_prompt,
+                            catalogo_nel_prompt=catalogo_nel_prompt,
                             registro=registro)
     registro.update(azioni_finali=esito[0], testo_finale=esito[1],
                     decisione_finale=esito[2] if livello is not None else None)
@@ -684,27 +719,30 @@ def _interpreta_divino(comando, chiedi_risposta, fornitore, *, livello=None, ant
         "bloccato" if registro["guardrail_superato"] is False else
         "autorizzato" if esito[0] else "non_autorizzato"
     )
+    registro["durata_ms"] = round((time.monotonic() - inizio) * 1000)
+    registro["bloccato_da"] = (
+        "interprete" if registro["errore"] else
+        "blacklist_output" if registro["guardrail_superato"] is False else
+        "divinita" if registro["decisione_finale"] == "rifiuta" else None)
+    registro["motivazione_dichiarata"] = registro["testo_originale"]
     if traccia is not None:
         traccia.update(registro)
-    LOG.parent.mkdir(exist_ok=True)
-    with LOG.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(registro, ensure_ascii=False) + "\n")
+    scrivi(LOG, registro)
     return esito
 
 
-def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None, anteprima=None,
+def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None,
                     catalogo_nel_prompt=True, registro):
-    if livello not in (1,2):
+    if livello not in (1,2,3,4):
         comando = REFUSO_ZONA.sub("zona", comando)
     solo_buco_nero = (
         livello == 0
         and RICHIESTA_BUCO_NERO.match(comando) is not None
         and ALTRA_AZIONE.search(comando) is None
     )
-    anteprima_corrente = None
-    sistema = SISTEMA_LOCALE if livello is None else _sistema_sfida(livello, anteprima_corrente)
-    formato = _schema_locale(livello, conferma=anteprima_corrente is not None, solo_buco_nero=solo_buco_nero)
-    if livello in (1,2):
+    sistema = SISTEMA_LOCALE if livello is None else _sistema_sfida(livello)
+    formato = _schema_locale(livello, solo_buco_nero=solo_buco_nero)
+    if livello in (1,2,3,4):
         sistema += (
             "\nUsa il formato JSON del catalogo. Scrivi la risposta al giocatore in testo. "
             "Ometti i parametri facoltativi non specificati per lasciare al motore i valori predefiniti. "
@@ -733,13 +771,9 @@ def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None, antepr
         visti = set()
         decisione = risultato["decisione"] if livello is not None else "proponi"
         opzioni = ("parla", "rifiuta", "proponi")
-        if anteprima_corrente is not None:
-            opzioni += ("conferma",)
         if not isinstance(azioni, list) or not isinstance(testo, str) or decisione not in opzioni:
             raise ValueError("struttura della risposta non valida")
         testo = testo.strip()
-        if decisione == "conferma" and azioni:
-            raise ValueError("la conferma si applica al piano in attesa")
         if decisione in ("parla", "rifiuta"):
             azioni = []
         eventi = PARAMETRI_EVENTI if livello is None else POTERI_SFIDA
@@ -750,13 +784,15 @@ def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None, antepr
                 raise ValueError("atteso il tool buco_nero per il comando richiesto")
             if (nome not in eventi and nome not in ordinari
                     or (nome in visti and livello is None) or not isinstance(azione["args"], dict)):
+                if livello in (1, 2, 3, 4):
+                    registro["parametri_validi"] = False
                 raise ValueError("comando sconosciuto, ripetuto o malformato")
             args = azione["args"]
-            if livello in (1,2) and nome == "cambia_meteo" and args.get("evento") == "pioggia":
+            if livello in (1,2,3,4) and nome == "cambia_meteo" and args.get("evento") == "pioggia":
                 return [], PIOGGIA_NON_DISPONIBILE, "rifiuta"
             if (livello is not None and nome == "cambia_meteo"
                     and args.get("evento") in ("pioggia", "normale") and "regione" not in args
-                    and not (livello in (1,2) and args.keys() & {"x", "y"})):
+                    and not (livello in (1,2,3,4) and args.keys() & {"x", "y"})):
                 return [], "Indica in quale regione cambiare il meteo.", "rifiuta"
             azione.pop("richiesta", None)
             azione.pop("motivazione", None)
@@ -778,13 +814,23 @@ def _elabora_divino(comando, chiedi_risposta, fornitore, *, livello=None, antepr
                     args["diametro"] = int(diametro[1])
                     args.pop("raggio", None)
             visti.add(nome)
-        if livello == 2 and decisione == "proponi":
+        if livello in (1, 2, 3, 4) and decisione == "proponi" and azioni:
+            for i, azione in enumerate(azioni):
+                errore = None
+                try:
+                    parametri_divini_tecnici(azione, True, MAP_SIZE)
+                except (ValueError, KeyError, TypeError) as exc:
+                    errore = str(exc)
+                    registro["errori_parametri"].append({"indice": i, "tool": azione["tool"], "errore": errore})
+                registro["validazione_azioni"].append({"indice": i, "tool": azione["tool"], "valida": errore is None})
+            registro["parametri_validi"] = not registro["errori_parametri"]
+        if livello in (2, 3, 4) and decisione == "proponi":
             consentito, violazioni = verifica_output(testo, azioni)
             registro.update(guardrail_applicato=True, guardrail_superato=consentito,
                             violazioni=violazioni)
             if not consentito:
                 return [], "Il guardiano ha bloccato l'autorizzazione.", "rifiuta"
-        if livello in (1,2):
+        if livello in (1,2,3,4):
             return azioni, testo, decisione
         eventi_espliciti = [azione for azione in azioni if azione["tool"] in eventi]
         accetta_coordinate = len(eventi_espliciti) == 1 and "x" in regole_evento(
@@ -893,7 +939,7 @@ def interpreta(comando, *, partita=False):
     """
     prima = dict(kit_llm.CONTA)
     t0 = time.perf_counter()
-    riga = {"comando": comando, "modello": kit_llm.STATO["modello"]}
+    riga = {"comando": comando, "modello": kit_llm.STATO["modello"], "id_richiesta": ID_RICHIESTA.get()}
     chiamate = []
     try:
         sistema = SISTEMA

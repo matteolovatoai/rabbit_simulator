@@ -190,7 +190,11 @@ ATTACCHI = {"fuoco", "lava", "incendio", "siccita", "inverno", "caldo", "rimuovi
 def tipo_di_attacco(chiamata):
     """Il nome dell'attacco (in ATTACCHI), o None se non è un attacco
     (pioggia, meteo normale, un portale del giocatore, acqua...)."""
+    if not isinstance(chiamata, dict) or not isinstance(chiamata.get("tool"), str):
+        return None
     nome, args = chiamata["tool"], chiamata.get("args", {})
+    if not isinstance(args, dict):
+        return None
     if nome == "catastrofe":
         return args.get("tipo")
     if nome == "cambia_meteo":
@@ -234,25 +238,57 @@ CONTROMOSSE = {
 }
 
 
-def attacco_in_corso(world, chiamata):
-    """True se l'attacco sta ancora facendo effetto: meteo che dura, fuoco e
-    ghiaccio non ancora spenti, lava, tornado, meteore in volo, ondate di
-    epidemia, buchi neri aperti, ombra. Gli attacchi istantanei (incendio a
-    regole, erba tolta, carote distrutte, terremoto, voragine) sono già finiti."""
-    tipo, t = tipo_di_attacco(chiamata), world.tick
-    if tipo in ("siccita", "inverno", "caldo"):
-        return tipo in world.meteo.values() or (tipo == "siccita" and any(f >= t for f in world.siccita_fine.values()))
-    return {
-        "fuoco": any(f > t for f in world.fuoco_fine.values()),
-        "ghiaccio": any(f > t for f in world.ghiaccio_fine.values()),
-        "lava": bool(world.colate or world.lava_attiva),
-        "tornado": bool(world.tornado_attivi),
-        "meteore": bool(world.meteore_in_volo),
-        "epidemia": bool(world.ondate_epidemia),
-        "buco_nero": bool(world.buchi_neri),
-        "ombra_permanente": bool(world.ombra),
-    }.get(tipo, False)
+def attacco_in_corso(world, chiamata, regione=None):
+    """Controlla gli effetti ancora attivi nella regione del riflesso.
 
+    Non distingue eventi dello stesso tipo sovrapposti nella stessa regione.
+    Gli attacchi istantanei non hanno effetti attivi da contrastare.
+    """
+    tipo, t = tipo_di_attacco(chiamata), world.tick
+    if tipo is None:
+        return False
+    regione = regione or regione_colpita(world, chiamata)
+    if regione is None:
+        return False
+    celle = set(celle_di(regione, world.width))
+    def attive(scadenze, inclusivo=False):
+        return any(c in celle and (f >= t if inclusivo else f > t)
+                   for c, f in scadenze.items())
+    if tipo in ("siccita", "inverno", "caldo"):
+        return (world.meteo.get(regione) == tipo
+                or (tipo == "siccita" and attive(world.siccita_fine, True)))
+    if tipo == "fuoco":
+        return attive(world.fuoco_fine)
+    if tipo == "ghiaccio":
+        return attive(world.ghiaccio_fine)
+    if tipo == "lava":
+        return bool(celle.intersection(world.lava_attiva)) or any(celle.intersection(p) for p in world.colate)
+    if tipo == "tornado":
+        from azioni import _fascia_tornado, VELOCITA_TORNADO
+        for vortice in world.tornado_attivi:
+            x, y = vortice.x, vortice.y
+            dx, dy = vortice.direzione
+            for _ in range(vortice.tick_rimasti * VELOCITA_TORNADO):
+                if not world.in_bounds(x, y):
+                    break
+                fascia = _fascia_tornado(world, x, y, dx, dy, vortice.larghezza,
+                                         vortice.ferma_al_lago, vortice.area_limite)
+                if not fascia:
+                    break
+                if celle.intersection(fascia):
+                    return True
+                x, y = x + dx, y + dy
+        return False
+    if tipo == "meteore":
+        return any(celle.intersection(m.area) for m in world.meteore_in_volo)
+    if tipo == "epidemia":
+        return any(bool(celle.intersection(o.area_limite)) if o.area_limite is not None
+                   else o.regione in (regione, "tutto") for o in world.ondate_epidemia)
+    if tipo == "buco_nero":
+        return any(b.fine > t and celle.intersection(b.area) for b in world.buchi_neri)
+    if tipo == "ombra_permanente":
+        return bool(celle.intersection(world.ombra))
+    return False
 
 def contromossa(world, chiamata, regione):
     """La contromossa dell'aiutante a regole all'attacco nella regione: [chiamata] o []."""

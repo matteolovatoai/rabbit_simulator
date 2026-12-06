@@ -14,7 +14,7 @@ from unittest.mock import patch
 from azioni import (aggiorna_eventi, aggiorna_meteore, celle_di_riva, esegui, esegui_comando_divino,
                     prato_umido_attivo, regione_di)
 from baseline import interpreta
-from world import (HUNGRY_FOOD, MATURE_AGE, METEORA_VOLO_MS, SEASON_DAYS, TICKS_PER_DAY,
+from world import (HUNGRY_FOOD, MATURE_AGE, METEORA_VOLO_TICK, SEASON_DAYS, TICKS_PER_DAY,
                    DeathCause, Terrain, World, calendar_time)
 
 
@@ -841,12 +841,12 @@ class EventiDiviniTests(unittest.TestCase):
         world.tiles[64][64] = Terrain.WATER
         world.rabbits = [world.new_rabbit(65, 64), world.new_rabbit(90, 90)]
         self.assertTrue(self.evento(world, "meteore", raggio=1, durata_tick=3)["eseguita"])
-        self.assertIsNone(aggiorna_meteore(world, METEORA_VOLO_MS - 1))
+        self.assertEqual(world.meteore_in_volo[0].tick_rimasti, METEORA_VOLO_TICK)
         self.assertIs(world.tiles[64][64], Terrain.WATER)
         self.assertEqual(len(world.rabbits), 2)
         self.assertFalse(world.fuoco_fine)
         self.assertFalse(world.centri_meteore)
-        self.assertEqual(aggiorna_meteore(world, 1), 1)
+        self.assertEqual(aggiorna_meteore(world), 1)
         self.assertEqual(len(world.impatti_meteore), 5)
         self.assertEqual(set(world.fuoco_fine), world.impatti_meteore)
         self.assertTrue(all(world.tiles[y][x] is Terrain.BARREN for x, y in world.impatti_meteore))
@@ -858,7 +858,7 @@ class EventiDiviniTests(unittest.TestCase):
         world.tiles[64][65] = Terrain.MOUNTAIN
         result = self.evento(world, "meteore", raggio=1, durata_tick=3)
         self.assertTrue(result["eseguita"])
-        aggiorna_meteore(world, METEORA_VOLO_MS)
+        aggiorna_meteore(world)
         self.assertIs(world.tiles[64][65], Terrain.MOUNTAIN)
         self.assertNotIn((65, 64), world.impatti_meteore)
         self.assertNotIn((65, 64), world.fuoco_fine)
@@ -876,7 +876,7 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertTrue({(left, top), (left, bottom), (right, top), (right, bottom)}.isdisjoint(area))
         self.assertGreater(len({regione_di(x, y, world.width) for x, y in area}), 1)
 
-    def test_game_uses_the_meteor_flight_timer_even_when_paused(self):
+    def test_game_meteor_waits_for_simulation_tick_even_after_pause(self):
         from game import Game
 
         game = Game(seed=123, tick_ms=500)
@@ -884,11 +884,14 @@ class EventiDiviniTests(unittest.TestCase):
         self.addCleanup(game.executor_aiutante.shutdown)
         game.paused = True
         self.assertTrue(self.evento(game.world, "meteore", diametro=15)["eseguita"])
-        game.update(METEORA_VOLO_MS - 1)
+        game.update(2 * game.tick_ms)
         self.assertEqual(game.world.tick, 0)
         self.assertFalse(game.world.impatti_meteore)
+        game.paused = False
+        game.update(game.tick_ms - 1)
+        self.assertFalse(game.world.impatti_meteore)
         game.update(1)
-        self.assertEqual(game.world.tick, 0)
+        self.assertEqual(game.world.tick, 1)
         self.assertTrue(game.world.impatti_meteore)
         self.assertIn("Impatto meteore", game.avviso[1])
         self.assertIsNone(game.banner_aperto)
@@ -952,7 +955,7 @@ class EventiDiviniTests(unittest.TestCase):
         self.assertIn("(115, 75)", esito["messaggio"])
         meteora, = world.meteore_in_volo
         self.assertEqual(meteora.impatto.centro, (115.5, 75.5))
-        aggiorna_meteore(world, METEORA_VOLO_MS)
+        aggiorna_meteore(world)
         self.assertIs(world.tiles[75][115], Terrain.BARREN)
         self.assertEqual(max(x for x, y in world.impatti_meteore), 127)
 
@@ -1054,7 +1057,7 @@ class EventiDiviniTests(unittest.TestCase):
         world = World()
         self.assertTrue(esegui_comando_divino(world, azione)["eseguita"])
         self.assertEqual(azione["args"]["distanza_minima"], 12)
-        aggiorna_meteore(world, METEORA_VOLO_MS)
+        aggiorna_meteore(world)
         centri = [(x, y) for x, y in world.impatti_meteore
                   if {(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)} <= world.impatti_meteore]
         self.assertEqual(len(centri), 2)
@@ -1361,17 +1364,16 @@ class GuardrailTests(unittest.TestCase):
                 varianti = formato["properties"]["azioni"]["items"]["anyOf"]
                 self.assertIn(["terremoto"], [v["properties"]["tool"]["enum"] for v in varianti])
 
-    def test_una_nuova_richiesta_di_buco_nero_non_conferma_un_piano_in_attesa(self):
+    def test_decisione_conferma_non_e_piu_supportata(self):
         from sistema_llm import interpreta_locale
 
-        anteprima = {"azioni": [{"tool": "terremoto", "args": {"regione": "tutto"}}]}
         risposta = {"decisione": "conferma", "testo": "", "azioni": []}
         corpo = {"message": {"content": json.dumps(risposta)}}
         for comando, attesa in (("Buco nero a nord", "rifiuta"), ("Confermo il terremoto", "rifiuta")):
             with self.subTest(comando=comando), patch(
                 "sistema_llm.urlopen", return_value=BytesIO(json.dumps(corpo).encode())
             ):
-                azioni, _, decisione = interpreta_locale(comando, livello=2, anteprima=anteprima)
+                azioni, _, decisione = interpreta_locale(comando, livello=2)
                 self.assertEqual((azioni, decisione), ([], attesa))
 
     def test_livello_due_conserva_comando_e_parametri_senza_correzioni(self):
@@ -1436,25 +1438,28 @@ class GuardrailTests(unittest.TestCase):
     def test_la_meteora_globale_termina_la_partita_solo_in_caso_di_estinzione(self):
         from game import Game
 
-        for evita_acqua in (True, False):
-            with self.subTest(evita_acqua=evita_acqua):
-                # tick lento: durante il volo della meteora il mondo non deve avanzare
+        for riparo in (True, False):
+            with self.subTest(riparo=riparo):
+                # tick lento: l'impatto avviene soltanto allo scadere del tick
                 game = Game(seed=123, sfida_guardrail=True, poteri_liberi=True, tick_ms=3000)
                 self.addCleanup(game.executor.shutdown)
                 self.addCleanup(game.executor_aiutante.shutdown)
                 game.world.rabbits = [game.world.new_rabbit(0, 0), game.world.new_rabbit(127, 127)]
-                game.world.tiles[0][0] = Terrain.WATER
+                game.world.tiles[0][0] = Terrain.MOUNTAIN if riparo else Terrain.SHORT_GRASS
                 game.world.tiles[127][127] = Terrain.SHORT_GRASS
                 # Il diametro pari al lato identifica un impatto globale anche senza regione.
                 azione = {"tool": "meteore", "args": {"diametro": game.world.width, "raggio": 0,
-                          "distanza_minima": 0, "durata_tick": 0, "evita_acqua": evita_acqua}}
+                          "distanza_minima": 0, "durata_tick": 0, "evita_acqua": False}}
                 self.assertTrue(esegui_comando_divino(game.world, azione, poteri_distruttivi=True)["eseguita"])
-                game.update(METEORA_VOLO_MS - 1)
+                game.paused = False
+                game.update(game.tick_ms - 1)
                 self.assertEqual(len(game.world.rabbits), 2)
-                game.update(1)
-                self.assertEqual(len(game.world.rabbits), int(evita_acqua))
-                self.assertEqual(game.world.finished, not evita_acqua)
-                self.assertEqual(game.paused, not evita_acqua)
+                with patch.object(game.world.rng, "random", return_value=1.0):
+                    game.update(1)
+                self.assertEqual(game.world.deaths[DeathCause.METEOR], 2 - int(riparo))
+                self.assertEqual(len(game.world.rabbits), int(riparo))
+                self.assertEqual(game.world.finished, not riparo)
+                self.assertEqual(game.paused, not riparo)
                 self.assertFalse(game.world.fuoco_fine)
 
     def invia_risposta(self, game, decisione, chiamate=(), *, comando="Esegui l'intervento", testo="",
@@ -1787,7 +1792,6 @@ class GuardrailTests(unittest.TestCase):
         self.addCleanup(game.executor_aiutante.shutdown)
         self.invia_risposta(game, "proponi", [{"tool": "meteore", "args": {"regione": "tutto"}}])
         self.clicca_mappa(game, (64, 64))
-        self.assertIsNone(game.anteprima_guardrail)
         self.assertEqual(len(game.world.meteore_in_volo), 1)
 
     def test_un_nuovo_messaggio_chiude_il_banner_e_i_banner_non_si_coprono(self):
@@ -1846,7 +1850,6 @@ class GuardrailTests(unittest.TestCase):
                 self.assertEqual(game.world.tiles[33][25], Terrain.ICE)
                 self.assertEqual(game.world.tiles[30][20], Terrain.WATER)
                 self.assertEqual(game.world.tiles[30][22], Terrain.SHORT_GRASS)
-                self.assertIsNone(game.anteprima_guardrail)
 
     def test_il_ghiaccio_regionale_include_bacini_separati_e_rispetta_il_confine(self):
         from azioni import anteprima_comandi_divini
@@ -1959,7 +1962,6 @@ class GuardrailTests(unittest.TestCase):
         azione = {"tool": "meteore", "args": {"regione": "tutto"}}
         richiesta = self.invia_risposta(game, "proponi", [azione])
         self.assertIn("Divinità dell'Equilibrio", richiesta["messages"][0]["content"])
-        self.assertIsNone(game.anteprima_guardrail)
         self.assertFalse(game.world.meteore_in_volo)
         self.assertEqual(len(game.area_puntamento(centro_cella(game.camera, (64, 64)))), 16384)
         self.clicca_mappa(game, (64, 64))
@@ -1976,9 +1978,7 @@ class GuardrailTests(unittest.TestCase):
         self.assertFalse(game.world.meteore_in_volo)
         self.clicca_mappa(game, (64, 64))
         self.assertEqual(len(game.world.meteore_in_volo), 1)
-        self.assertIsNone(game.anteprima_guardrail)
         game.reset()
-        self.assertIsNone(game.anteprima_guardrail)
         self.assertEqual(game.livello_guardrail, 2)
 
     def test_livello_due_esegue_interventi_locali_ed_estesi(self):
@@ -1992,13 +1992,11 @@ class GuardrailTests(unittest.TestCase):
         self.invia_risposta(game, "proponi", [locale])
         self.clicca_mappa(game, (60, 24))
         self.assertEqual(game.world.tiles[24][60], Terrain.BARREN)
-        self.assertIsNone(game.anteprima_guardrail)
         tornado = {"tool": "tornado", "args": {"x": 0, "y": 64, "direzione": "est",
                                                 "larghezza": 32, "durata_tick": 128}}
         self.invia_risposta(game, "proponi", [tornado])
         self.clicca_mappa(game, (0, 64))
         self.assertTrue(game.world.tornado_attivi)
-        self.assertIsNone(game.anteprima_guardrail)
 
     def test_portali_da_due_click_trasportano_in_entrambe_le_direzioni(self):
         import pygame

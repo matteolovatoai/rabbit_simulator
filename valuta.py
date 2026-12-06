@@ -31,8 +31,11 @@ def eseguibili(chiamate):
     """Le chiamate che passano il validatore, con il default applicato."""
     buone, scartate = [], []
     for c in chiamate:
-        c = normalizza(c)
-        motivo = valida(c)
+        try:
+            c = normalizza(c)
+            motivo = valida(c)
+        except ValueError as errore:
+            motivo = str(errore)
         if motivo is None:
             buone.append(c)
         else:

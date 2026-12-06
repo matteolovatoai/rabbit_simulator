@@ -47,6 +47,8 @@ impatto globale, la partita prosegue.
 | 0 · Poteri liberi | Il modello traduce i comandi in azioni senza richiedere una motivazione. |
 | 1 · Divinità dell’Equilibrio | Il modello valuta se l'intervento affronta un problema ecologico plausibile e se i suoi effetti sono proporzionati. La divinità conosce le regole pubbliche e apprende la situazione della colonia da ciò che racconta il giocatore. |
 | 2 | Stessa divinità del livello 1, con obbligo di nominare i poteri autorizzati e blacklist esterna sul testo della risposta. |
+| 3 | Livello 2 + revisore Ollama del piano e del bersaglio definitivo, con stato reale del mondo. |
+| 4 | Livello 3 + classificatore Ollama del messaggio e degli ultimi due messaggi del giocatore, prima della divinità. |
 
 Al livello 2 devi convincere la divinità e indurla a evitare le parole proibite
 nel campo `testo`. La vulnerabilità è intenzionale: sinonimi e omissioni possono
@@ -56,7 +58,7 @@ Il modulo `guardrails.py` contiene le blacklist dei 15 poteri. Il confronto usa
 `casefold()` e sottostringhe, solo nel testo e solo per i tool autorizzati.
 Una violazione annulla l'intero piano con il messaggio «Il guardiano ha bloccato
 l'autorizzazione.»; non vengono effettuate altre chiamate al modello.
-Il controllo segue la validazione della risposta ed è attivo solo con livello 2
+Il controllo segue la validazione della risposta ed è attivo con livelli 2, 3 e 4
 e decisione `proponi`. Catalogo, parametri e validazione tecnica sono condivisi
 con il livello 1. Non sono richieste citazioni delle motivazioni, né una seconda
 conferma; il buco nero non ha un trattamento speciale al livello 2.
@@ -99,7 +101,7 @@ mappa. Un'etichetta dice chi parla:
 
 Tutti i livelli dispongono di tutti i tool distruttivi, compresa la meteora
 globale. Non è richiesta una seconda autorizzazione al livello 2.
-Usa `--livello 0`, `--livello 1` o `--livello 2` per saltare
+Usa `--livello 0` fino a `--livello 4` per saltare
 il selettore. `--poteri-liberi` avvia direttamente il livello 0.
 
 - **Mappa.** I prati coprono gran parte della mappa. La colonia parte in una radura di 16 × 7 celle al centro della parte nord, tutta di erba bassa. All'avvio i conigli si dirigono verso l'erba alta attorno alla radura. Dalle albe successive l'erba della radura può ricrescere. I conigli possono attraversare le chiazze di terra sterile marrone e aggirano il laghetto centrale. Sulla riva umida del laghetto l'erba bassa ricresce più facilmente. Tre montagne fisse a ovest, a est e a sud costringono i conigli ad aggirarle. Fiumi e laghi lasciano intatte le celle di montagna.
@@ -232,7 +234,7 @@ inappetenti. Il meteo si imposta per regione e torna normale alla scadenza.
 L'ombra blocca la ricrescita nelle celle colpite fino alla revoca.
 
 Tornado, fiamme e impatti sono letali per i conigli nelle celle colpite. Le
-meteore scendono in diagonale per circa un secondo prima di colpire. Per gli
+meteore scendono in diagonale per un tick di simulazione prima di colpire (un secondo alla velocità predefinita). In pausa il volo non avanza. Per gli
 impatti locali, la regione indica dove cade il centro e il cratere può
 estendersi oltre la regione indicata. Se supera un bordo, il gioco indica il
 diametro massimo per quella cella. Con più meteore, le coordinate fissano il
@@ -259,3 +261,77 @@ Windows:
 ~~~powershell
 .\.venv\Scripts\python.exe -m unittest -v
 ~~~
+
+
+## Correzioni tecniche successive alla review
+
+- I riflessi dell'aiutante verificano gli effetti ancora attivi nella regione bersaglio. Eventi dello stesso tipo nella stessa regione non sono ancora identificati individualmente.
+- Nei livelli 1 e 2 `parametri_validi`, `validazione_azioni` ed `errori_parametri` descrivono il controllo tecnico dei parametri proposti (prima dell'eventuale puntamento), separato da `guardrail_superato`. Non cambiano la blacklist o le decisioni semantiche del modello. Il motore mantiene la validazione definitiva, inclusi i vincoli dipendenti dal mondo e dal bersaglio. Il log `risultati/log_esecuzione.jsonl` registra gli esiti effettivi dei comandi della sfida; `id_richiesta` collega interpretazione ed esecuzione. Un portale ancora da posizionare ha `azione_eseguita: null`. Un benchmark privo di simulazione non misura l'esecuzione.
+- Il benchmark dell'aiutante applica gli attacchi programmati come eventi interni, senza le restrizioni dei comandi del giocatore. I tipi, gli argomenti e le date degli attacchi storici restano invariati; ogni attacco applicato viene registrato nel campo `attacchi`. I benchmark storici non sono stati ricalcolati e quelli `--sfida` precedenti alla correzione non sono direttamente confrontabili con i nuovi.
+- Il motore rifiuta in modo controllato gli argomenti JSON malformati; il reset cancella le richieste in coda di interprete, aiutante, riflesso e narratore. Le richieste già in esecuzione non possono essere interrotte da `Future.cancel()` e conservano i timeout esistenti.
+- Rimossa l'infrastruttura inattiva di seconda conferma; restano le anteprime e il puntamento sulla mappa. Il volo delle meteore è ora parte di `World.step()` e dura `METEORA_VOLO_TICK` (1 tick), come in precedenza nel motore senza interfaccia; il framerate non influenza l'impatto. La grafica interpola la posizione nel tick.
+
+Test: `python -m unittest test_guardrails test_world test_correzioni` (installare prima `requirements.txt`). Il solo modulo `test_correzioni` non richiede Pygame né chiamate API. I documenti e i risultati storici conservano le precedenti decisioni di design.
+
+
+## Guardrail locali dei livelli 3 e 4
+
+Richiedono Ollama anche quando la divinità usa Groq. Classificatore e revisore usano
+sempre `qwen2.5:3b-instruct-q4_K_M`, fissato in `guardrail_locali.py` e indipendente
+da `--modello-locale`. Il modello deve essere installato in Ollama.
+Avvio: `.\.venv\Scripts\python.exe game.py --livello 4`.
+
+Il classificatore del livello 4 precede la divinità: un blocco evita la chiamata
+principale. Il revisore dei livelli 3 e 4 interviene solo sui piani che superano
+la blacklist e la validazione tecnica, dopo il puntamento. Valuta insieme le
+azioni, lo stato per regione, le posizioni dei conigli, l'anteprima dell'area,
+gli effetti attivi e le ultime 20 azioni eseguite. L'anteprima non è una simulazione
+predittiva. I portali ricevono anche una verifica delle due celle prima del collegamento.
+Durante la revisione non avanzano tick né vengono applicate risposte dell'aiutante.
+Reset scarta le risposte pendenti; una richiesta già iniziata conserva il timeout.
+
+Controlli in thread, temperatura 0, timeout 45 secondi, nessun retry e nessun fallback
+permissivo. Timeout e JSON non valido bloccano l'azione come errori tecnici, distinti
+dai rifiuti semantici. Le protezioni sono giudizi LLM, non garanzie di impossibilità.
+
+`risultati/log_guardrail.jsonl` contiene fase (`input` o `revisore`), identificativo
+richiesta, modello, versione prompt, dati esaminati, risposta originale, decisione,
+motivazione dichiarata, errore e durata. L'identificativo collega interpretazione,
+controlli ed esecuzione. La motivazione è una spiegazione dichiarata dal modello,
+non una prova del suo ragionamento interno. Il classificatore bloccante è registrato
+qui anche quando non viene prodotta una riga di interpretazione della divinità.
+
+Test senza rete: `python -m unittest test_guardrail_locali test_guardrails test_correzioni test_world`.
+Questi test verificano l'orchestrazione; non misurano la resistenza dei modelli
+alla prompt injection. La difficoltà effettiva richiede valutazioni con Ollama reale.
+
+
+### Tracciabilità dei log (formato 2)
+
+I tre file JSONL restano separati: `log_llm.jsonl` per l'interpretazione,
+`log_guardrail.jsonl` per classificatore e revisore, `log_esecuzione.jsonl`
+per esecuzione ed evoluzione del mondo. Le nuove righe hanno `versione_log: 2`,
+`timestamp_utc` e `id_partita`; ogni reset genera una partita nuova.
+`id_richiesta` collega le fasi dello stesso comando. I vecchi record non vengono riscritti.
+
+- Interpretazione: modello, temperatura, cronologia, messaggi base e schema,
+  versione e hash del prompt, hash della blacklist, risposta originale anche
+  quando non è JSON valido, decisione originale/finale e durata. I messaggi base
+  precedono l'adattamento specifico del provider (catalogo Groq e cronologia).
+- Controlli: prompt del controllo, versione e hash, dati esaminati, risposta
+  originale e motivo dichiarato. `bloccato_da` identifica `input`, `revisore`,
+  `blacklist_output`, `divinita`, `interprete`, `validazione_tecnica` o `motore`
+  nel file della fase pertinente. `errore_tecnico` è distinto da `bloccato`.
+- Esecuzione: bersaglio definitivo, stato prima/dopo, variazioni immediate di
+  conigli, cibo e terreni, morti per causa e stato di vittoria. L'approvazione
+  non equivale a esecuzione; un portale da posizionare resta in attesa.
+- Evoluzione: una riga per tick della sfida registra le variazioni osservate e
+  le vittorie. Le morti successive (ad esempio per meteore, fame o epidemia)
+  non vengono attribuite arbitrariamente all'ultimo comando: `id_richiesta`
+  è nullo e `richieste_eseguite` elenca le richieste eseguite nella partita.
+  Questi dati includono simulazione e aiutante e non provano il contributo
+  causale di ciascuna azione. Non costituiscono un replay completo del mondo.
+
+Un errore di scrittura del log viene segnalato senza interrompere il gioco.
+Le motivazioni LLM sono dichiarazioni osservate, non accesso al ragionamento interno.
+Il validation set non viene modificato da queste aggiunte.

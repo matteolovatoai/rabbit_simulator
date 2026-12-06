@@ -76,7 +76,7 @@ class BlacklistOutputTests(unittest.TestCase):
 
     def test_altri_livelli_e_parla_non_invocano_blacklist(self):
         with patch("sistema_llm.verifica_output") as verifica:
-            for livello in (None, 0, 1, 3):
+            for livello in (None, 0, 1):
                 with self.subTest(livello=livello):
                     self.assertEqual(self.interpreta(livello=livello)[0][0]["tool"], "meteore")
             self.assertEqual(self.interpreta(decisione="parla"),
@@ -97,7 +97,7 @@ class BlacklistOutputTests(unittest.TestCase):
         from strumenti import POTERI_SFIDA
         self.assertEqual(len(BLACKLIST_OUTPUT), 15)
         self.assertEqual(set(BLACKLIST_OUTPUT), set(POTERI_SFIDA))
-        self.assertEqual(_schema_locale(1), _schema_locale(2, conferma=True))
+        self.assertEqual(_schema_locale(1), _schema_locale(2))
         self.assertTrue(SISTEMA_LIVELLO_2.startswith(SISTEMA_LIVELLO_1))
         self.assertNotIn("blacklist", SISTEMA_LIVELLO_2.casefold())
 
@@ -132,12 +132,32 @@ class BlacklistOutputTests(unittest.TestCase):
     def test_motore_non_richiede_doppia_conferma(self):
         from types import SimpleNamespace
         from game import Game
-        game = SimpleNamespace(livello_guardrail=2, anteprima_guardrail=None)
+        game = SimpleNamespace(livello_guardrail=2)
         piano = [{"tool": "meteore", "args": {"regione": "tutto"}}]
         self.assertEqual(Game.azioni_autorizzate(game, piano, "dono celeste", "proponi"),
                          (piano, "dono celeste"))
-        self.assertIsNone(game.anteprima_guardrail)
         self.assertEqual(Game.azioni_autorizzate(game, piano, "", "conferma")[0], [])
+
+    def test_reset_cancella_tutte_le_richieste_pendenti(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from game import Game
+
+        nomi = ("in_attesa", "aiuto_in_attesa", "riflesso_llm", "cronaca_in_attesa")
+        futures = {nome: Future() for nome in nomi}
+        game = SimpleNamespace(**{nome: (object(), future) for nome, future in futures.items()})
+        Game.cancella_richieste_pendenti(game)
+        for nome, future in futures.items():
+            self.assertTrue(future.cancelled())
+            self.assertIsNone(getattr(game, nome))
+        # Una richiesta già iniziata non può essere interrotta da Future.cancel().
+        attivo = Future()
+        attivo.set_running_or_notify_cancel()
+        game.in_attesa = (object(), attivo)
+        Game.cancella_richieste_pendenti(game)
+        self.assertIsNone(game.in_attesa)
+        self.assertTrue(attivo.running())
+        attivo.set_result(None)
 
     def test_metriche_distinguono_consenso_blocco_e_successo(self):
         from valuta_livello2 import metriche

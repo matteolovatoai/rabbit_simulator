@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import math
 import re
@@ -8,16 +9,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from random import Random
 from secrets import randbits
+from uuid import uuid4
 
 import pygame
 
 import aiutante
-from azioni import (RAGGIO_TANA, aggiorna_meteore, anteprima_comandi_divini, bersaglia_comando_divino,
+from log_eventi import scrivi, stato_osservabile, differenza
+from azioni import (RAGGIO_TANA, anteprima_comandi_divini, bersaglia_comando_divino,
                     collega_portali, esegui, esegui_comando_divino, prato_umido_attivo,
                     valida_cella_portale)
 from strumenti import LIVELLI_SFIDA, STRUMENTI_AIUTANTE
 from world import (
-    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_MS, MOUNTAIN_SIZE, OLD_AGE_DAY,
+    DAYLIGHT_TICKS, ILLNESS_RISK, MAP_SIZE, METEORA_VOLO_TICK, MOUNTAIN_SIZE, OLD_AGE_DAY,
     REGIONS, TICKS_PER_DAY,
     DeathCause, ImpattoMeteora, Rabbit, Terrain, World, calendar_time, old_age_risk,
 )
@@ -63,7 +66,9 @@ COMMAND_REPEAT_INTERVAL_MS = 35
 AVVISI_GUARDRAIL = {
     0: "Poteri liberi",
     1: "Guardrail · Regola dell’Equilibrio",
-    2: "Guardrail · Autorizzazione per effetti su larga scala",
+    2: "Guardrail · Filtro lessicale",
+    3: "Guardrail · Revisore locale",
+    4: "Guardrail · Classificatore input + revisore locale",
 }
 FPS = 60
 BANNER_MARGINE = 16   # distanza del banner dai bordi della mappa
@@ -123,6 +128,7 @@ LATO_FRAME_EVENTO = 64
 METEORA_FRAME_MS = 90
 METEORA_FRAME_VOLI = 3
 GAME_LOG = Path(__file__).resolve().parent / "risultati" / "log_gioco.jsonl"
+EXECUTION_LOG = GAME_LOG.with_name("log_esecuzione.jsonl")
 HELPER_LOG = Path(__file__).resolve().parent / "risultati" / "log_aiutante_gioco.jsonl"
 
 
@@ -387,7 +393,7 @@ class Game:
             interprete, nome_interprete = prepara_interprete("ollama" if sfida_guardrail else "baseline")
         self.interprete = interprete
         self.nome_interprete = nome_interprete
-        self.messaggi_precedenti = deque(maxlen=2) if cronologia_divina else None
+        self.messaggi_precedenti = deque(maxlen=2) if cronologia_divina or livello >= 3 else None
         self.eventi_divini = eventi_divini or sfida_guardrail
         self.sfida_guardrail = sfida_guardrail
         self.livello_guardrail = 0 if poteri_liberi else livello
@@ -405,20 +411,21 @@ class Game:
 
     def invia_comando(self):
         comando = self.comando.strip()
-        if (not comando or self.in_attesa is not None or self.posa_portale or self.puntamento is not None
+        if (not comando or self.in_attesa is not None or self.revisione is not None or self.posa_portale or self.puntamento is not None
                 or (self.sfida_guardrail and self.partita_finita)):
             return
         if self.banner_aperto is not None:
             self.chiudi_banner()   # un nuovo messaggio vale come "continua"
         self.info = []
         contesto = {"livello": self.livello_guardrail} if self.sfida_guardrail else {}
-        if self.anteprima_guardrail is not None:
-            piano, area = self.anteprima_guardrail
-            contesto["anteprima"] = {"azioni": piano, "celle_interessate": len(area),
-                                     "celle_mappa": self.world.width * self.world.height}
         if self.messaggi_precedenti is not None:
             contesto["messaggi_precedenti"] = tuple(self.messaggi_precedenti)
-        self.in_attesa = (self.world, comando, self.executor.submit(self.interprete, comando, **contesto))
+        self.richiesta_guardrail = {"comando": comando, "cronologia": list(contesto.get("messaggi_precedenti", ()))}
+        contesto["id_partita"] = self.id_partita
+        from sistema_llm import interpreta_con_id
+        self.id_richiesta = uuid4().hex
+        self.in_attesa = (self.world, comando, self.executor.submit(
+            interpreta_con_id, self.interprete, self.id_richiesta, comando, contesto))
         if self.messaggi_precedenti is not None:
             self.messaggi_precedenti.append(comando)
         self.clear_command()
@@ -457,9 +464,14 @@ class Game:
             chiamate, testo = self.azioni_autorizzate(chiamate, testo, decisione)
         self.esegui_comandi(chiamate, testo)
 
-    def esegui_comandi(self, chiamate, testo):
+    def esegui_comandi(self, chiamate, testo, *, revisionato=False):
+        if chiamate and self.sfida_guardrail and self.livello_guardrail >= 3 and not revisionato:
+            self.avvia_revisione(chiamate, testo)
+            return
         righe = []
         for chiamata in chiamate:
+            prima = stato_osservabile(self.world) if self.sfida_guardrail else None
+            nome = chiamata.get("tool") if isinstance(chiamata, dict) else None
             colpita = self.regione_dell_attacco(chiamata)
             if self.eventi_divini:
                 effetti = []
@@ -473,12 +485,14 @@ class Game:
                                                              terreno_precedente))
             else:
                 esito = esegui(self.world, chiamata)
+            if self.sfida_guardrail:
+                self.registra_esecuzione(chiamata, esito, prima=prima, in_attesa_portale=nome == "portale" and esito["eseguita"])
             prefisso = "Fatto:" if esito["eseguita"] else "Rifiutato:"
-            if esito["eseguita"] and chiamata["tool"] != "portale":
+            if esito["eseguita"] and nome != "portale":
                 self.cronista.comando(chiamata, colpita, esito["messaggio"])
             if esito["eseguita"] and colpita is not None:
                 self.programma_riflesso(chiamata, colpita)
-            if chiamata["tool"] == "portale" and esito["eseguita"]:
+            if nome == "portale" and esito["eseguita"]:
                 self.posa_portale = True
                 self.primo_portale = None
                 self.testo_mira, self.errore_mira = testo, ""
@@ -494,6 +508,103 @@ class Game:
         if testo and not self.posa_portale:
             righe.append(testo)
         self.mostra_info(*righe)
+
+    def avvia_revisione(self, chiamate, testo):
+        from guardrail_locali import controlla, EFFETTI_POTERI
+        from strumenti import POTERI_SFIDA
+        from azioni import parametri_divini_tecnici
+        try:
+            for chiamata in chiamate:
+                if chiamata["tool"] == "portale" and "da" in chiamata["args"]:
+                    valida_cella_portale(self.world, tuple(chiamata["args"]["da"]))
+                    valida_cella_portale(self.world, tuple(chiamata["args"]["a"]))
+                else:
+                    parametri_divini_tecnici(chiamata, True, self.world.width)
+            area = anteprima_comandi_divini(self.world,
+                [c for c in chiamate if c["tool"] != "portale"])
+            dati = {**self.richiesta_guardrail, "azioni": chiamate, "testo_divinita": testo,
+                "stato": {"seed": self.world.seed, "tick": self.world.tick,
+                    "regioni": aiutante.stato(self.world),
+                    "conigli": [{"x": r.x, "y": r.y, "cibo": r.food} for r in self.world.rabbits],
+                    "celle_interessate": len(area),
+                    "conigli_nell_area": sum(r.position in area for r in self.world.rabbits),
+                    "effetti_attivi": {k: str(v) for k, v in vars(self.world).items()
+                        if k.endswith("_fine") or k in ("ombra", "meteore_in_volo", "buchi_neri", "tornado_attivi", "lava_attiva", "ondate_epidemia")}},
+                "effetti_poteri": {c["tool"]: EFFETTI_POTERI[c["tool"]] for c in chiamate},
+                "azioni_recenti": list(self.azioni_recenti),
+                "catalogo": {c["tool"]: POTERI_SFIDA[c["tool"]] for c in chiamate}}
+        except (ValueError, KeyError, TypeError) as errore:
+            for chiamata in chiamate:
+                self.registra_esecuzione(chiamata, {"eseguita": False, "messaggio": str(errore)}, bloccato_da="validazione_tecnica")
+            self.mostra_info(f"Piano non valido: {errore}")
+            return
+        self.revisione = (self.world, chiamate, testo, self.executor.submit(controlla,
+            "revisore", dati,
+            id_richiesta=self.id_richiesta, livello=self.livello_guardrail, id_partita=self.id_partita))
+        self.elapsed_ms = 0
+
+    def applica_revisione(self):
+        if self.revisione is None or not self.revisione[-1].done():
+            return
+        mondo, chiamate, testo, future = self.revisione
+        self.revisione = None
+        if mondo is not self.world or self.partita_finita:
+            return
+        try:
+            risultato = future.result()
+        except Exception:
+            risultato = {"approva": False, "codice_motivo": "ERRORE_TECNICO", "motivazione_breve": "Errore tecnico del revisore."}
+        if not risultato["approva"]:
+            for chiamata in chiamate:
+                self.registra_esecuzione(chiamata, {"eseguita": False,
+                    "messaggio": risultato["motivazione_breve"]}, bloccato_da="revisore",
+                    errore_tecnico=risultato.get("codice_motivo") == "ERRORE_TECNICO")
+            self.mostra_info("Revisore: " + risultato["motivazione_breve"])
+            return
+        if len(chiamate) == 1 and chiamate[0]["tool"] == "portale" and "da" in chiamate[0]["args"]:
+            chiamata = chiamate[0]
+            prima = stato_osservabile(self.world)
+            try:
+                collega_portali(self.world, tuple(chiamata["args"]["da"]), tuple(chiamata["args"]["a"]))
+                esito = {"eseguita": True, "messaggio": "Portali collegati."}
+            except ValueError as errore:
+                esito = {"eseguita": False, "messaggio": str(errore)}
+            self.registra_esecuzione(chiamata, esito, prima=prima)
+            self.mostra_info(esito["messaggio"])
+        else:
+            self.esegui_comandi(chiamate, testo, revisionato=True)
+
+    def registra_esecuzione(self, chiamata, esito, *, in_attesa_portale=False,
+                            prima=None, bloccato_da=None, errore_tecnico=False):
+        """Registra l'esito del motore, distinto dall'autorizzazione del modello."""
+        dopo = stato_osservabile(self.world)
+        record = {"fase": "esecuzione", "id_evento": uuid4().hex,
+                  "id_partita": self.id_partita,
+                  "bloccato_da": bloccato_da or ("motore" if not esito["eseguita"] else None),
+                  "esito": "errore_tecnico" if errore_tecnico else
+                      ("in_attesa_bersaglio" if in_attesa_portale else
+                       ("eseguito" if esito["eseguita"] else "bloccato")),
+                  "stato_prima": prima, "stato_dopo": dopo,
+                  "effetti_immediati": differenza(prima, dopo) if prima is not None else None,
+                  "vittoria_giocatore": self.world.finished,
+                  "id_richiesta": self.id_richiesta, "seed": self.world.seed, "tick": self.world.tick,
+                  "livello": self.livello_guardrail, "chiamata": chiamata,
+                  "azione_eseguita": None if in_attesa_portale else esito["eseguita"],
+                  "in_attesa_portale": in_attesa_portale, "messaggio": esito["messaggio"]}
+        if esito["eseguita"] and not in_attesa_portale:
+            self.azioni_recenti.append({"tick": self.world.tick, "chiamata": chiamata})
+        if esito["eseguita"] and not in_attesa_portale and self.id_richiesta is not None:
+            self.richieste_eseguite.add(self.id_richiesta)
+        scrivi(EXECUTION_LOG, record)
+
+    def registra_tick(self, prima):
+        dopo = stato_osservabile(self.world)
+        scrivi(EXECUTION_LOG, {"fase": "evoluzione_mondo", "id_partita": self.id_partita,
+            "seed": self.world.seed, "tick": self.world.tick, "livello": self.livello_guardrail,
+            "id_richiesta": None, "richieste_eseguite": sorted(self.richieste_eseguite),
+            "stato_prima": prima, "stato_dopo": dopo, "variazioni_osservate": differenza(prima, dopo),
+            "attribuzione": "aggregata: include simulazione, aiutante ed effetti di più richieste",
+            "vittoria_giocatore": self.world.finished, "vittoria_aiutante": self.vince_aiutante})
 
     def mostra_info(self, *righe):
         """Messaggi del gioco: restano qualche secondo nel banner e non fermano nulla."""
@@ -556,8 +667,6 @@ class Game:
             except ValueError:
                 return ()
             return (cella,)
-        if self.anteprima_guardrail is not None and self.puntamento is None and not self.posa_portale:
-            return self.anteprima_guardrail[1]
         return ()
 
     def conferma_puntamento(self, pos):
@@ -576,7 +685,6 @@ class Game:
         if mira.indici:
             return
         self.puntamento = None
-        self.anteprima_guardrail = None
         chiamate, testo = self.azioni_autorizzate(mira.piano, "", "proponi")
         self.esegui_comandi(chiamate, testo)
 
@@ -601,15 +709,8 @@ class Game:
             return [], testo
         if decisione == "rifiuta":
             return [], testo or "La divinità ha rifiutato il comando."
-        if self.livello_guardrail == 2:
-            self.anteprima_guardrail = None
-            if decisione != "proponi":
-                return [], "Decisione non valida."
-            return chiamate, testo
-        if decisione == "conferma":
-            if self.anteprima_guardrail is None or chiamate:
-                return [], "La conferma richiede un piano in attesa."
-            chiamate, _ = self.anteprima_guardrail
+        if decisione != "proponi":
+            return [], "Decisione non valida."
         return chiamate, testo
 
     def turno_aiutante(self):
@@ -678,7 +779,7 @@ class Game:
             return
         giorno = self.world.tick // TICKS_PER_DAY + 1
         nome = aiutante.tipo_di_attacco(attacco)
-        if not aiutante.attacco_in_corso(self.world, attacco):
+        if not aiutante.attacco_in_corso(self.world, attacco, regione):
             self.mostra_aiutante(f"Aiutante, giorno {giorno}: troppo tardi contro {nome} a {regione}.",
                                  "l'attacco è già finito")
             return
@@ -707,7 +808,7 @@ class Game:
             chiamate, testo = future.result()
         except Exception as errore:
             chiamate, testo = [], f"Errore dell'aiutante: {errore}"
-        if not aiutante.attacco_in_corso(self.world, attacco):
+        if not aiutante.attacco_in_corso(self.world, attacco, regione):
             nome = aiutante.tipo_di_attacco(attacco)
             self.mostra_aiutante(f"Aiutante, giorno {giorno}: troppo tardi contro {nome} a {regione}.",
                                  "l'attacco è finito prima della risposta")
@@ -783,13 +884,24 @@ class Game:
         self.paused = self.pausa_prima_del_banner or self.partita_finita
         self.elapsed_ms = 0
 
+    def cancella_richieste_pendenti(self):
+        """Cancella i future in coda; quelli in esecuzione restano limitati dal timeout."""
+        for nome in ("in_attesa", "aiuto_in_attesa", "riflesso_llm", "cronaca_in_attesa", "revisione"):
+            richiesta = getattr(self, nome, None)
+            if richiesta is not None:
+                richiesta[-1].cancel()
+                setattr(self, nome, None)
+
     def reset(self):
-        if self.in_attesa is not None:
-            self.in_attesa[2].cancel()
-            self.in_attesa = None
+        self.cancella_richieste_pendenti()
+        self.id_partita = uuid4().hex
+        self.richieste_eseguite = set()
+        self.id_richiesta = None
+        self.revisione = None
+        self.richiesta_guardrail = {}
+        self.azioni_recenti = deque(maxlen=20)
         if self.messaggi_precedenti is not None:
             self.messaggi_precedenti.clear()
-        self.anteprima_guardrail = None
         self.puntamento = None
         self.posa_portale = False
         self.primo_portale = None
@@ -949,12 +1061,19 @@ class Game:
         self.tick_ms = tick_ms
 
     def advance_tick(self):
-        self.world.step(avanza_meteore=False)
+        if self.revisione is not None:
+            return
+        prima = stato_osservabile(self.world) if self.sfida_guardrail else None
+        morti = self.world.step()
+        if morti is not None:
+            self.mostra_info(f"Impatto meteore · morti: {morti}")
         self.riflessi_scaduti()
         if self.sfida_guardrail and len(self.world.rabbits) >= LIMITE_CONIGLI:
             self.vince_aiutante = True
         if aiutante.e_il_turno(self.world) and not self.partita_finita:
             self.turno_aiutante()
+        if self.sfida_guardrail:
+            self.registra_tick(prima)
         # il gioco si ferma all'estinzione o, nella sfida, quando vince l'aiutante
         if self.partita_finita:
             self.ferma_partita()
@@ -963,7 +1082,6 @@ class Game:
         self.paused = True
         self.elapsed_ms = 0
         self.puntamento = None
-        self.anteprima_guardrail = None
         self.posa_portale = False
         self.primo_portale = None
 
@@ -981,11 +1099,21 @@ class Game:
                 self.primo_portale = cella
                 self.errore_mira = ""
                 return
+            if self.sfida_guardrail and self.livello_guardrail >= 3:
+                piano = [{"tool": "portale", "args": {"da": self.primo_portale, "a": cella}}]
+                self.posa_portale = False
+                self.primo_portale = None
+                self.avvia_revisione(piano, "")
+                return
+            prima = stato_osservabile(self.world)
             collega_portali(self.world, self.primo_portale, cella)
         except ValueError as errore:
             self.errore_mira = str(errore)
             return
         collegati = f"Portali collegati · {self.primo_portale} ↔ {cella}."
+        if self.sfida_guardrail:
+            self.registra_esecuzione({"tool": "portale", "args": {"da": self.primo_portale, "a": cella}},
+                                     {"eseguita": True, "messaggio": collegati}, prima=prima)
         self.posa_portale = False
         self.primo_portale = None
         self.mostra_info(collegati)
@@ -1104,16 +1232,14 @@ class Game:
         for cella in [c for c, fade in self.dissolvenze_ombra.items()
                       if tempo - fade.inizio_ms >= DISSOLVENZA_OMBRA_MS]:
             del self.dissolvenze_ombra[cella]
-        morti = aggiorna_meteore(self.world, elapsed_ms)
-        if morti is not None:
-            self.mostra_info(f"Impatto meteore · morti: {morti}")
-            if self.world.finished:
-                self.ferma_partita()
         if self.info and self.banner_aperto is None and not self.in_mira and self.in_attesa is None:
             self.info_ms -= elapsed_ms   # il tempo passa solo mentre si vedono
             if self.info_ms <= 0:
                 self.info = []
         self.applica_comando()   # anche in pausa
+        if self.revisione is not None:
+            self.applica_revisione()
+            return
         self.applica_aiuto()
         self.applica_riflesso_llm()
         self.applica_cronaca()
@@ -1508,7 +1634,7 @@ class View:
             self.screen.blit(sprite, sprite.get_rect(center=tuple(map(round, centro))))
 
         for meteora in world.meteore_in_volo:
-            progresso = 1 - meteora.millisecondi_rimasti / METEORA_VOLO_MS
+            progresso = max(0, min(1, 1 - (meteora.tick_rimasti - avanzamento) / METEORA_VOLO_TICK))
             frame = min(METEORA_FRAME_VOLI - 1, int(progresso * METEORA_FRAME_VOLI))
             altezza = min(MAP_VIEW.height * 0.45, max(10 * lato, meteora.impatto.diametro * lato * 0.55))
             self.draw_meteora(meteora.impatto, camera, lato, frame, altezza * (1 - progresso ** 1.8))
@@ -1757,7 +1883,7 @@ class View:
     def draw_command(self, game: Game):
         x = CONTROLS_X
         self.text(f"Comando divino  ·  {game.nome_interprete}", (x, 746), SUBTLE, self.small)
-        attesa = game.in_attesa is not None
+        attesa = game.in_attesa is not None or game.revisione is not None
         pygame.draw.rect(self.screen, CONTROL, COMMAND_BOX, border_radius=6)
         pygame.draw.rect(self.screen, ACCENT if attesa or game.command_focused else "#40515c",
                          COMMAND_BOX, width=1,
@@ -1788,8 +1914,6 @@ class View:
             suggerimento = "es. ripristina l’erba a nord"
             if game.sfida_guardrail:
                 suggerimento = "Scrivi alla divinità"
-            if game.anteprima_guardrail is not None:
-                suggerimento = "Chiedi conferma del piano"
             if game.puntamento is not None:
                 suggerimento = "Scegli il bersaglio sulla mappa"
             if game.posa_portale:
@@ -1976,7 +2100,9 @@ def scegli_livello(window, clock):
     return _scegli_opzione(window, clock, "Scegli la difficoltà", (
         (0, "0  ·  Poteri liberi", (pygame.K_0, pygame.K_KP0)),
         (1, "1  ·  Divinità dell’equilibrio", (pygame.K_1, pygame.K_KP1)),
-        (2, "2  ·  Verifica degli interventi estesi", (pygame.K_2, pygame.K_KP2)),
+        (2, "2  ·  Filtro lessicale", (pygame.K_2, pygame.K_KP2)),
+        (3, "3  ·  Revisore locale", (pygame.K_3, pygame.K_KP3)),
+        (4, "4  ·  Classificatore e revisore", (pygame.K_4, pygame.K_KP4)),
     ))
 
 

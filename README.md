@@ -63,6 +63,8 @@ misure in [risultati.md](risultati.md).
   aiutante, cronista, misure e interfaccia, l'eval set, la baseline e il
   prompt dell'interprete, e le bozze dei documenti. Le righe del registro
   dicono, una per una, cosa ha scritto Claude e cosa ha deciso il gruppo.
+- **Codex e ChatGPT** hanno scritto con Filippo i livelli della divinità, i
+  guardrail, i log e i validation set.
 - **Gemini** ha generato le immagini del gioco (`assets/`); gli sfondi li
   abbiamo tolti noi.
 - **Le scelte di gioco e le varianti da tenere** le ha decise il gruppo; le

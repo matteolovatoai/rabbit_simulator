@@ -115,5 +115,8 @@ Una riga per ogni scelta che cambia il sistema.
 - **Noi abbiamo controllato:** _[DA COMPLETARE: per esempio quali misure avete
   rifatto o letto caso per caso, quali errori avete guardato voi, quale codice
   avete riletto]_.
-- **Altri usi dell'AI nel gruppo:** _[DA COMPLETARE: quali strumenti ha usato
-  Filippo per livelli, guardrail e validation set, e per cosa]_.
+- **Codex e ChatGPT, con Filippo:** Filippo Neresini ha scritto con Codex e
+  ChatGPT le sue parti: i livelli della divinità e i loro prompt, i guardrail
+  (blacklist, revisore e classificatore locali), i log in formato 2, i
+  validation set e gli script che li eseguono. Sono le righe del registro
+  segnate "lavoro di Filippo".

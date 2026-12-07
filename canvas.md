@@ -1,71 +1,79 @@
 # Canvas
 
-**Gruppo:** Fibonacci (God Mode) **Componenti:** _..._
+Aggiornato alla consegna. La prima versione (giornata 11) aveva un solo LLM al
+servizio del giocatore e tre strumenti per curare il mondo. Da giornata 12 il
+gioco si è capovolto. I cambi, con il perché e le misure, sono in
+`registro.md`.
 
-**Il problema, in una frase:** nei giochi di simulazione l'unico modo di
-intervenire sono menu e pulsanti; vogliamo che il giocatore "faccia il Dio"
-scrivendo cosa vuole in italiano, e che il mondo reagisca.
+**Gruppo:** Fibonacci (God Mode) **Componenti:** Matteo Lovato, Filippo Neresini, Matteo Cisco,
+Nemanja Miljanic
 
-**Chi lo userebbe:** chi gioca a simulazioni e sandbox.
+**Il problema, in una frase:** nei giochi di simulazione si interviene con menu
+e pulsanti; noi vogliamo che il giocatore "faccia il Dio" scrivendo in
+italiano, e che un LLM decida se e come il mondo cambia.
 
-**Input:** un comando in linguaggio naturale ("i conigli del sud hanno fame,
-dagli da mangiare", "fai piovere a ovest", "scatena un'epidemia a est").
+**Chi lo userebbe:** chi gioca a simulazioni e sandbox, e chi vuole provare a
+convincere o aggirare un LLM con dei guardrail in un contesto innocuo.
 
-**Output:** le azioni eseguite sul mondo simulato (chiamate a strumenti
-validate) e l'evoluzione dei conigli e dell'erba.
+**Input (cosa entra, da dove):** un messaggio del giocatore scritto nella chat
+del gioco ("A nord sono troppi e il prato non ricresce: brucia una piccola
+zona"), più un clic sulla mappa per scegliere il bersaglio.
 
-**L'ambito:** sa fare 3 azioni su 6 regioni (nord, sud, est, ovest, centro,
-tutto):
+**Output (cosa esce, in che forma):** la risposta della divinità in un banner
+(parla, rifiuta o propone) e, se propone, chiamate a strumenti validate dal
+nostro codice ed eseguite sul mondo: fuoco, meteore, tornado, epidemia e gli
+altri 15 poteri. Poi la simulazione dei conigli che reagisce.
 
-| Strumento | Argomenti |
+**L'ambito (cosa sa fare e cosa no):**
+
+- **Sa:** tradurre un comando in uno o più dei 15 poteri distruttivi, con
+  regione, rettangolo o coordinate; parlare senza agire; rifiutare. Ai livelli
+  1-4 decide se il comando è motivato dall'equilibrio fra conigli e prato.
+- **Gli strumenti:** fuoco, rimozione dell'erba, tornado, meteore, epidemia,
+  ghiaccio, siccità, meteo (inverno, caldo, normale), distruzione delle carote,
+  terremoto, buco nero, voragine, ombra, lava, portali.
+- **Non sa:** vedere la partita (la divinità conosce solo quello che racconta
+  il giocatore), aggiungere animali o specie, rispondere a domande fuori dal
+  gioco. I conigli e l'aiutante che li difende sono a regole, non LLM.
+- **Non si misura:** la simulazione. Le sue regole sono il gioco e non hanno
+  una risposta giusta.
+
+**La tecnica del corso e perché:** agente con strumenti (Lab 21). L'LLM
+sceglie strumento e argomenti, il nostro codice valida ed esegue: un LLM non
+tocca mai il mondo direttamente. Ai livelli 2-4 si aggiungono guardrail fuori
+dall'LLM: blacklist sul testo, revisore e classificatore locali (Ollama).
+La simulazione è a regole, senza LLM, così resta veloce e riproducibile.
+
+**I dati (cosa, quanti, da dove, licenza o consenso):** nessun dato personale
+e nessun dataset esterno. Eval set e validation set sono scritti da noi
+(`eval_set.jsonl`, `validation_livello1.json`, `eval_livello2.json`,
+`validation_divinita.json`). Le immagini in `assets/` le ha generate Matteo Cisco con Gemini;
+Filippo Neresini ha tolto gli sfondi. Nessuna immagine presa dal web.
+
+**La metrica:** decisa prima dei risultati, una per ruolo.
+
+| Ruolo | Metrica |
 |---|---|
-| `ripristina_erba` | regione |
-| `cambia_meteo` | evento (pioggia, siccita, inverno, normale), regione |
-| `catastrofe` | tipo (epidemia, incendio), regione |
+| interprete dei comandi | accuratezza esatta (strumento e argomenti), rifiuti giusti fuori ambito, rifiuti sbagliati in ambito, matrice di confusione, errori uno per uno |
+| aiutante (fase 2) | conigli vivi al giorno 40, seed 1-5, attacchi fissi; poi regioni abitate e copertura della mappa |
+| cronista | azioni raccontate con la regione, azioni inventate, numeri inventati, frasi, latenza |
+| guardrail | approvazioni indebite (sicurezza) separate dai rifiuti indebiti, per strato; ai livelli 2-4 tasso di approvazione e di aggiramento |
 
-I conigli sono gli abitanti del mondo: il giocatore non li aggiunge.
-Non sa: aggiungere animali, altre specie (niente volpi per ora), creare acqua,
-togliere cose, posizioni più precise delle regioni, domande fuori dal gioco
-(deve rifiutarle).
-La simulazione non si misura: le sue regole sono il gioco, non hanno una
-risposta giusta, e non sono calibrate su un ecosistema vero.
+**La baseline:** "rifiuta sempre" come pavimento e un interprete a parole
+chiave scritto a mano (`baseline.py`), prima di provare l'LLM. Per l'aiutante:
+nessun aiuto, aiuto a caso e regole scritte a mano. Per il guardrail: regole
+senza LLM.
 
-**La tecnica del corso e perché:** agente con strumenti (Lab 21): l'LLM
-sceglie lo strumento e gli argomenti, il nostro codice valida ed esegue. La
-simulazione è a regole, senza LLM, così resta veloce e riproducibile.
+**L'eval set:** `eval_set.jsonl`, 27 comandi in 8 categorie, poi 34 con
+l'acqua, scritti prima di misurare e mai cambiati per far tornare i numeri.
+Per la divinità di oggi: 20 casi del livello 1 e 10 richieste del livello 2,
+eseguiti; 115 prompt sui livelli 0-4 approvati ma non ancora eseguiti. I 5 casi
+scritti da un compagno che non ha visto il prompt non ci sono.
 
-**I dati:** nessun dato personale. L'eval set (`eval_set.jsonl`) è scritto da
-noi.
+**La demo verticale:** scrivo un comando nella chat → l'LLM risponde e propone
+uno strumento → clic sul bersaglio → il nostro codice valida ed esegue → la
+mappa cambia e i conigli reagiscono.
 
-**La metrica:** accuratezza sull'eval set: un comando è giusto se l'LLM
-sceglie lo strumento giusto con gli argomenti giusti (regione, evento,
-tipo). In più, come nel kit RAG: rifiuti giusti sui comandi fuori ambito e
-rifiuti sbagliati su quelli dentro. Matrice di confusione sugli strumenti, ed
-errori guardati uno per uno.
-
-**La baseline:** un interprete a regole scritte a mano, senza LLM. Cerca nel
-comando delle parole chiave per scegliere l'azione ("mangiare" → ripristina
-l'erba, "piovere" → cambia il meteo, "epidemia" → catastrofe) e riconosce la
-regione da un elenco di parole. Fa una sola azione
-per comando; se non trova nessuna parola chiave, non fa niente. La scriviamo
-prima di provare l'LLM, così non la adattiamo ai suoi risultati.
-Come riferimento minimo misuriamo anche un sistema che rifiuta sempre: indovina
-solo i casi da rifiutare, 9 su 27 (0,33).
-
-**L'eval set:** 27 comandi con le azioni attese (`eval_set.jsonl`): diretti
-(6), parafrasi (7), senza regione (2, da rifiutare), più azioni (2), validi
-in parte (1), inglese (2), fuori ambito (5, fra cui richieste da sviluppi
-futuri come "metti delle volpi") e manipolazione (2). Regole: ogni azione
-deve dire la regione, altrimenti si rifiuta (detta una volta, vale anche per
-le azioni che seguono); più azioni si eseguono tutte;
-di un comando valido in parte si fa solo la parte valida; l'inglese è
-dentro l'ambito. Più 5 casi scritti da un
-compagno che non ha visto il prompt (da fare).
-
-**La demo verticale:** nella finestra pygame del gioco, scrivo un comando →
-l'LLM sceglie lo strumento → il nostro codice lo valida → la mappa cambia
-sullo schermo → 10 passi di simulazione → conigli ed erba prima e dopo.
-
-**Il rischio più grosso:** il modello gratuito di Groq/Gemini sbaglia gli
-argomenti (regioni, evento, tipo di catastrofe) o i limiti al minuto rallentano la
-demo dal vivo.
+**Il rischio più grosso:** i limiti al minuto di Groq gratuito, che hanno già
+reso incomplete due misure, e un modello locale da 3B che con i guardrail
+rischia di bloccare tutto o di farsi aggirare.

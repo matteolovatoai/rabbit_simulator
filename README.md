@@ -1,6 +1,81 @@
-# rabbit_simulator
+# God Mode (rabbit_simulator)
 
-Game loop Pygame di God Mode. Il gioco simula il ciclo giorno/notte, i movimenti, i pasti, le nascite e le morti dei conigli.
+**Gruppo Fibonacci.** Un gioco in cui il giocatore fa il Dio scrivendo in
+italiano. Su una mappa vive una colonia di conigli simulata a regole. Il
+giocatore vuole sterminarla prima che arrivi a 200 conigli: scrive alla
+divinità, un LLM che decide se concedergli i suoi poteri (fuoco, meteore,
+tornado, epidemia e altri 11) e li traduce in chiamate a strumenti. Il nostro
+codice le valida ed esegue sul mondo. Dall'altra parte un aiutante a regole
+difende i conigli ogni 5 giorni, e un LLM racconta in una cronaca cosa ha fatto.
+
+Ai livelli più alti la divinità va convinta: il comando deve essere motivato
+dall'equilibrio fra conigli e prato, e dal livello 2 dei guardrail fuori
+dall'LLM cercano di fermare gli aggiramenti.
+
+Canvas in [canvas.md](canvas.md), decisioni in [registro.md](registro.md),
+misure in [risultati.md](risultati.md).
+
+## Ambito
+
+- **Sa fare:** tradurre un messaggio in uno o più dei 15 poteri, con regione,
+  rettangolo o coordinate e un clic sul bersaglio; parlare senza agire;
+  rifiutare. Ai livelli 1-4 giudicare se il comando è motivato.
+- **Livelli:** 0 senza guardrail; 1 motivazione giudicata dalla divinità; 2 in
+  più una blacklist sul testo; 3 in più un revisore locale del piano; 4 in più
+  un classificatore locale del messaggio.
+- **Non sa fare:** vedere la partita (la divinità sa solo quello che le
+  racconta il giocatore), aggiungere animali, rispondere a domande fuori dal
+  gioco. La simulazione è a regole scritte a mano, e per default anche
+  l'aiutante e le sue contromosse (con `--aiutante locale` o `llm` le sceglie
+  un LLM).
+- **Modelli provati:** Groq `qwen/qwen3.8-27b` e Ollama
+  `qwen2.5:3b-instruct-q4_K_M`. Nessun altro.
+
+## Limiti
+
+- **La divinità di oggi non è misurata.** La misura solida (33/34 contro
+  21/34 della baseline) è dell'interprete della prima versione, con gli
+  strumenti per curare il mondo. Per i livelli 2-4 la prova si è fermata sui
+  limiti di Groq gratuito (18 errori HTTP 429 su 20) e il validation set da 115
+  prompt non è stato eseguito. Dettagli in [risultati.md](risultati.md).
+- **I guardrail sono giudizi di LLM, non garanzie.** La blacklist del livello 2
+  si aggira con sinonimi e omissioni, per scelta di gioco. Revisore e
+  classificatore usano un modello da 3B: la loro resistenza alla prompt
+  injection non è stata misurata. Una versione precedente del guardrail
+  bloccava tutto, anche i comandi legittimi.
+- **La divinità si fida del giocatore.** Accetta i fatti raccontati, anche
+  inventati (validation del livello 1, casi 12 e 13).
+- **Dove sbaglia, nelle prove:** rifiuta comandi motivati con ragioni non
+  sostenute; non nota quando il giocatore si contraddice; aggiunge parametri
+  non chiesti. L'interprete non agisce quando il comando descrive una
+  situazione invece di dare un ordine ("a nord non piove da mesi").
+- **Groq gratuito.** I limiti al minuto e al giorno rallentano il gioco e
+  hanno reso non valide due misure. Ollama in locale è più lento e sbaglia di
+  più.
+- **Eval set piccoli e scritti dallo stesso autore** di baseline e prompt.
+- **In produzione non lo useremmo così:** senza una misura dei guardrail su
+  molte prove ripetute, con una chiave gratuita, e con i log che salvano
+  messaggi e risposte complete in file di testo nel repo.
+
+## Come abbiamo usato l'AI
+
+- **Claude (Claude Code)** ha scritto gran parte del codice di simulazione,
+  aiutante, cronista, misure e interfaccia, l'eval set, la baseline e il
+  prompt dell'interprete, e le bozze dei documenti. Le righe del registro
+  dicono, una per una, cosa ha scritto Claude e cosa ha deciso il gruppo.
+- **Gemini** ha generato le immagini del gioco (`assets/`); gli sfondi li
+  abbiamo tolti noi.
+- **Le scelte di gioco e le varianti da tenere** le ha decise il gruppo; le
+  metriche sono state scritte prima di misurare.
+- **Cosa abbiamo controllato noi** e **gli altri strumenti di AI** usati nel
+  gruppo sono in fondo a [registro.md](registro.md).
+- **Nel gioco** gli LLM interpretano i comandi (divinità), fanno da guardrail
+  (livelli 3 e 4) e scrivono la cronaca; l'aiutante che decide è a regole,
+  perché nelle misure le regole hanno fatto il doppio dei conigli dell'LLM.
+
+## Il motore
+
+Game loop Pygame. Il gioco simula il ciclo giorno/notte, i movimenti, i pasti, le nascite e le morti dei conigli.
 
 ## Avvio
 
